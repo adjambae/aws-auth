@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adjambae/aws-auth/internal/awsclient"
 	"github.com/adjambae/aws-auth/internal/config"
 	"github.com/adjambae/aws-auth/internal/credentials"
-	"github.com/adjambae/aws-auth/internal/stsclient"
 )
 
 var now = time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
@@ -22,26 +22,30 @@ type fakeClient struct {
 	name    string
 }
 
-func (c *fakeClient) GetSessionToken(_ context.Context, serial, code string, d time.Duration) (stsclient.Credentials, error) {
+func (c *fakeClient) GetSessionToken(_ context.Context, serial, code string, d time.Duration) (awsclient.Credentials, error) {
 	f := c.factory
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sessionCalls = append(f.sessionCalls, serial+"|"+code+"|"+d.String())
 	if f.sessionErr != nil {
-		return stsclient.Credentials{}, f.sessionErr
+		return awsclient.Credentials{}, f.sessionErr
 	}
 	return creds("MFA", now.Add(d)), nil
 }
 
-func (c *fakeClient) AssumeRole(_ context.Context, roleARN, sessionName string, d time.Duration) (stsclient.Credentials, error) {
+func (c *fakeClient) AssumeRole(_ context.Context, roleARN, sessionName string, d time.Duration) (awsclient.Credentials, error) {
 	f := c.factory
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.assumeCalls = append(f.assumeCalls, c.name+"|"+roleARN+"|"+sessionName+"|"+d.String())
 	if err, ok := f.assumeErr[roleARN]; ok {
-		return stsclient.Credentials{}, err
+		return awsclient.Credentials{}, err
 	}
 	return creds(roleARN, now.Add(d)), nil
+}
+
+func (c *fakeClient) MFADevices(context.Context) ([]string, error) {
+	return nil, nil
 }
 
 func (c *fakeClient) CallerARN(context.Context) (string, error) {
@@ -62,7 +66,7 @@ type fakeFactory struct {
 	assumeCalls  []string
 }
 
-func (f *fakeFactory) FromProfile(_ context.Context, profile string) (stsclient.Client, error) {
+func (f *fakeFactory) FromProfile(_ context.Context, profile string) (awsclient.Client, error) {
 	f.profiles = append(f.profiles, profile)
 	if f.profileErr != nil {
 		return nil, f.profileErr
@@ -70,12 +74,12 @@ func (f *fakeFactory) FromProfile(_ context.Context, profile string) (stsclient.
 	return &fakeClient{factory: f, name: "profile:" + profile}, nil
 }
 
-func (f *fakeFactory) FromCredentials(c stsclient.Credentials) stsclient.Client {
+func (f *fakeFactory) FromCredentials(c awsclient.Credentials) awsclient.Client {
 	return &fakeClient{factory: f, name: "creds:" + c.AccessKeyID}
 }
 
-func creds(id string, expiration time.Time) stsclient.Credentials {
-	return stsclient.Credentials{AccessKeyID: id, SecretAccessKey: "secret-" + id, SessionToken: "token-" + id, Expiration: expiration}
+func creds(id string, expiration time.Time) awsclient.Credentials {
+	return awsclient.Credentials{AccessKeyID: id, SecretAccessKey: "secret-" + id, SessionToken: "token-" + id, Expiration: expiration}
 }
 
 func testConfig(t *testing.T) *config.Config {

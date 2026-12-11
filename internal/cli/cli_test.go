@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adjambae/aws-auth/internal/awsclient"
 	"github.com/adjambae/aws-auth/internal/config"
 	"github.com/adjambae/aws-auth/internal/credentials"
-	"github.com/adjambae/aws-auth/internal/stsclient"
 )
 
 var now = time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
@@ -24,32 +24,46 @@ func TestMain(m *testing.M) {
 
 type fakeClient struct{ f *fakeFactory }
 
-func (c fakeClient) GetSessionToken(_ context.Context, _, code string, d time.Duration) (stsclient.Credentials, error) {
+func (c fakeClient) GetSessionToken(_ context.Context, _, code string, d time.Duration) (awsclient.Credentials, error) {
 	c.f.codes = append(c.f.codes, code)
-	return stsclient.Credentials{AccessKeyID: "MFA", SecretAccessKey: "s", SessionToken: "t", Expiration: now.Add(d)}, nil
+	return awsclient.Credentials{AccessKeyID: "MFA", SecretAccessKey: "s", SessionToken: "t", Expiration: now.Add(d)}, nil
 }
 
-func (c fakeClient) AssumeRole(_ context.Context, roleARN, _ string, d time.Duration) (stsclient.Credentials, error) {
+func (c fakeClient) AssumeRole(_ context.Context, roleARN, _ string, d time.Duration) (awsclient.Credentials, error) {
 	if roleARN == c.f.failRole {
-		return stsclient.Credentials{}, errors.New("AccessDenied")
+		return awsclient.Credentials{}, errors.New("AccessDenied")
 	}
-	return stsclient.Credentials{AccessKeyID: roleARN, SecretAccessKey: "s", SessionToken: "t", Expiration: now.Add(d)}, nil
+	return awsclient.Credentials{AccessKeyID: roleARN, SecretAccessKey: "s", SessionToken: "t", Expiration: now.Add(d)}, nil
 }
 
 func (c fakeClient) CallerARN(context.Context) (string, error) {
+	if c.f.callerErr != nil {
+		return "", c.f.callerErr
+	}
 	return "arn:aws:iam::123456789012:user/jane", nil
 }
 
-type fakeFactory struct {
-	failRole string
-	codes    []string
+func (c fakeClient) MFADevices(context.Context) ([]string, error) {
+	return c.f.devices, c.f.devicesErr
 }
 
-func (f *fakeFactory) FromProfile(context.Context, string) (stsclient.Client, error) {
+type fakeFactory struct {
+	failRole   string
+	codes      []string
+	devices    []string
+	devicesErr error
+	callerErr  error
+	profileErr error
+}
+
+func (f *fakeFactory) FromProfile(context.Context, string) (awsclient.Client, error) {
+	if f.profileErr != nil {
+		return nil, f.profileErr
+	}
 	return fakeClient{f}, nil
 }
 
-func (f *fakeFactory) FromCredentials(stsclient.Credentials) stsclient.Client {
+func (f *fakeFactory) FromCredentials(awsclient.Credentials) awsclient.Client {
 	return fakeClient{f}
 }
 
@@ -84,7 +98,7 @@ func (h *harness) run(args ...string) int {
 		Out:        &h.out,
 		Err:        &h.err,
 		Now:        func() time.Time { return now },
-		NewFactory: func(*config.Config) stsclient.Factory { return h.factory },
+		NewFactory: func(*config.Config) awsclient.Factory { return h.factory },
 	}
 	return Execute(context.Background(), deps, args)
 }
@@ -156,7 +170,7 @@ func TestLoginReportsFailedProfilesWithExitCode(t *testing.T) {
 
 func TestLoginErrors(t *testing.T) {
 	h := newHarness(t)
-	if code := h.run("-c", filepath.Join(h.dir, "absent.yaml")); code != 1 || !strings.Contains(h.err.String(), "aws-auth init") {
+	if code := h.run("-c", filepath.Join(h.dir, "absent.yaml")); code != 1 || !strings.Contains(h.err.String(), "aws-auth setup") {
 		t.Errorf("missing config: exit %d, %s", code, h.err.String())
 	}
 	h.in = ""
@@ -217,35 +231,6 @@ func TestStatusErrors(t *testing.T) {
 	}
 }
 
-func TestInit(t *testing.T) {
-	h := newHarness(t)
-	path := filepath.Join(h.dir, "new", "config.yaml")
-	if code := h.run("init", "-c", path, "--mfa-serial", "arn:aws:iam::123456789012:mfa/jane"); code != 0 {
-		t.Fatalf("exit %d: %s", code, h.err.String())
-	}
-	if !strings.Contains(h.out.String(), "Config written to "+path) || strings.Contains(h.out.String(), "Set mfa_serial") {
-		t.Errorf("output:\n%s", h.out.String())
-	}
-	if code := h.run("init", "-c", path); code != 1 || !strings.Contains(h.err.String(), "--force") {
-		t.Errorf("overwrite without force: exit %d, %s", code, h.err.String())
-	}
-	if code := h.run("init", "-c", path, "--force"); code != 0 || !strings.Contains(h.out.String(), "Set mfa_serial") {
-		t.Errorf("forced init without serial: exit %d, %s", code, h.out.String())
-	}
-}
-
-func TestInitUsesDefaultPath(t *testing.T) {
-	h := newHarness(t)
-	t.Setenv("AWS_AUTH_CONFIG", "")
-	t.Setenv("XDG_CONFIG_HOME", h.dir)
-	if code := h.run("init"); code != 0 {
-		t.Fatalf("exit %d: %s", code, h.err.String())
-	}
-	if _, err := os.Stat(filepath.Join(h.dir, "aws-auth", "config.yaml")); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestConfigPathResolutionErrors(t *testing.T) {
 	h := newHarness(t)
 	t.Setenv("HOME", "")
@@ -254,7 +239,7 @@ func TestConfigPathResolutionErrors(t *testing.T) {
 	if code := h.run("status"); code != 1 {
 		t.Error("expected failure without home for default path")
 	}
-	if code := h.run("init", "-c", "~/config.yaml"); code != 1 {
+	if code := h.run("setup", "-c", "~/config.yaml"); code != 1 {
 		t.Error("expected failure without home for ~ path")
 	}
 }
@@ -275,7 +260,7 @@ func TestDefaultDeps(t *testing.T) {
 		t.Fatalf("unexpected deps %+v", d)
 	}
 	factory := d.NewFactory(&config.Config{Region: "eu-west-1", CredentialsFile: "/c"})
-	if sdk, ok := factory.(stsclient.SDKFactory); !ok || sdk.Region != "eu-west-1" || sdk.CredentialsFile != "/c" {
+	if sdk, ok := factory.(awsclient.SDKFactory); !ok || sdk.Region != "eu-west-1" || sdk.CredentialsFile != "/c" {
 		t.Fatalf("factory = %#v", factory)
 	}
 }

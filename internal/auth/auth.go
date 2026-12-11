@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/adjambae/aws-auth/internal/awsclient"
 	"github.com/adjambae/aws-auth/internal/config"
 	"github.com/adjambae/aws-auth/internal/credentials"
-	"github.com/adjambae/aws-auth/internal/stsclient"
 )
 
 const (
@@ -31,7 +31,7 @@ type Prompter func(ctx context.Context) (string, error)
 
 type Service struct {
 	Config  *config.Config
-	Factory stsclient.Factory
+	Factory awsclient.Factory
 	Prompt  Prompter
 	Now     func() time.Time
 }
@@ -127,7 +127,7 @@ func (s *Service) saveAndWrap(file *credentials.File, cause error, reused bool) 
 	return cause
 }
 
-func (s *Service) mfaSession(ctx context.Context, file *credentials.File, opts Options) (stsclient.Credentials, bool, error) {
+func (s *Service) mfaSession(ctx context.Context, file *credentials.File, opts Options) (awsclient.Credentials, bool, error) {
 	if !opts.ForceMFA && opts.MFACode == "" {
 		if entry, ok := file.Get(s.Config.MFAProfile); ok && entry.MFASerial == s.Config.MFASerial && entry.ValidAt(s.Now().Add(MinRemainingTime)) {
 			return fromEntry(entry), true, nil
@@ -137,25 +137,25 @@ func (s *Service) mfaSession(ctx context.Context, file *credentials.File, opts O
 	if code == "" {
 		var err error
 		if code, err = s.Prompt(ctx); err != nil {
-			return stsclient.Credentials{}, false, fmt.Errorf("read MFA code: %w", err)
+			return awsclient.Credentials{}, false, fmt.Errorf("read MFA code: %w", err)
 		}
 	}
 	code = strings.TrimSpace(code)
 	if !mfaCodePattern.MatchString(code) {
-		return stsclient.Credentials{}, false, ErrInvalidMFACode
+		return awsclient.Credentials{}, false, ErrInvalidMFACode
 	}
 	base, err := s.Factory.FromProfile(ctx, s.Config.BaseProfile)
 	if err != nil {
-		return stsclient.Credentials{}, false, err
+		return awsclient.Credentials{}, false, err
 	}
 	session, err := base.GetSessionToken(ctx, s.Config.MFASerial, code, s.Config.SessionDuration)
 	if err != nil {
-		return stsclient.Credentials{}, false, err
+		return awsclient.Credentials{}, false, err
 	}
 	return session, false, nil
 }
 
-func (s *Service) sessionName(ctx context.Context, client stsclient.Client) (string, error) {
+func (s *Service) sessionName(ctx context.Context, client awsclient.Client) (string, error) {
 	if s.Config.SessionName != "" {
 		return s.Config.SessionName, nil
 	}
@@ -177,10 +177,10 @@ func SessionNameFromARN(arn string) string {
 
 type assumeResult struct {
 	AccountResult
-	credentials stsclient.Credentials
+	credentials awsclient.Credentials
 }
 
-func (s *Service) assumeAll(ctx context.Context, client stsclient.Client, accounts []config.Account, sessionName string) []assumeResult {
+func (s *Service) assumeAll(ctx context.Context, client awsclient.Client, accounts []config.Account, sessionName string) []assumeResult {
 	results := make([]assumeResult, len(accounts))
 	var wg sync.WaitGroup
 	for i, account := range accounts {
@@ -196,7 +196,7 @@ func (s *Service) assumeAll(ctx context.Context, client stsclient.Client, accoun
 	return results
 }
 
-func toEntry(creds stsclient.Credentials) credentials.Entry {
+func toEntry(creds awsclient.Credentials) credentials.Entry {
 	return credentials.Entry{
 		AccessKeyID:     creds.AccessKeyID,
 		SecretAccessKey: creds.SecretAccessKey,
@@ -205,8 +205,8 @@ func toEntry(creds stsclient.Credentials) credentials.Entry {
 	}
 }
 
-func fromEntry(entry credentials.Entry) stsclient.Credentials {
-	return stsclient.Credentials{
+func fromEntry(entry credentials.Entry) awsclient.Credentials {
+	return awsclient.Credentials{
 		AccessKeyID:     entry.AccessKeyID,
 		SecretAccessKey: entry.SecretAccessKey,
 		SessionToken:    entry.SessionToken,

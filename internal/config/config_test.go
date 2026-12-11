@@ -208,70 +208,120 @@ func TestHomeResolutionFailures(t *testing.T) {
 	}
 }
 
-func TestWriteTemplateProducesValidConfig(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "nested", "config.yaml")
-	if err := WriteTemplate(path, "arn:aws:iam::123456789012:mfa/jane", false); err != nil {
-		t.Fatalf("WriteTemplate: %v", err)
-	}
-	info, err := os.Stat(path)
+func TestDecodeKeepsDraftWithoutDefaultsOrValidation(t *testing.T) {
+	draft, err := Decode([]byte("mfa_profile: mfa\n"), "c")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if draft.BaseProfile != "" || draft.MFAProfile != "mfa" || draft.Path != "c" {
+		t.Errorf("draft = %+v", draft)
+	}
+	empty, err := Decode(nil, "c")
+	if err != nil || empty.MFAProfile != "" {
+		t.Errorf("empty = %+v, %v", empty, err)
+	}
+	if _, err := Decode([]byte("unknown: 1\n"), "c"); err == nil {
+		t.Error("unknown field accepted")
+	}
+}
+
+func TestResolveDoesNotMutateDraft(t *testing.T) {
+	draft, _ := Decode([]byte(validYAML), "c")
+	resolved, err := draft.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved.Accounts[0].Profile = "changed"
+	if draft.BaseProfile != "" || draft.Accounts[0].Profile != "prod" {
+		t.Errorf("draft mutated: %+v", draft)
+	}
+	t.Setenv("HOME", "")
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "")
+	draft.CredentialsFile = ""
+	if _, err := draft.Resolve(); err == nil {
+		t.Error("expected home resolution error")
+	}
+}
+
+func TestRenderRoundTrips(t *testing.T) {
+	draft := &Config{
+		BaseProfile: "default", MFAProfile: "mfa", MFASerial: "arn:aws:iam::123456789012:mfa/jane",
+		Region: "eu-west-1", SessionDuration: 8 * time.Hour, RoleDuration: time.Hour,
+		Accounts: []Account{{Profile: "prod", RoleARN: "arn:aws:iam::111111111111:role/Admin"}},
+	}
+	data, err := draft.Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, want := range []string{"session_duration: 8h0m0s", "  - profile: prod", "region: eu-west-1"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("render misses %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "session_name") || strings.Contains(text, "credentials_file") {
+		t.Errorf("empty fields rendered:\n%s", text)
+	}
+	back, err := Parse(data, "c")
+	if err != nil || back.SessionDuration != 8*time.Hour || back.Accounts[0] != draft.Accounts[0] {
+		t.Fatalf("round trip = %+v, %v", back, err)
+	}
+}
+
+func TestWriteAndLoadDraft(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "config.yaml")
+	if err := Write(path, []byte(validYAML)); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(path)
 	if info.Mode().Perm() != 0o600 {
 		t.Errorf("mode = %v", info.Mode().Perm())
 	}
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load template: %v", err)
+	draft, raw, err := LoadDraft(path)
+	if err != nil || string(raw) != validYAML || len(draft.Accounts) != 2 {
+		t.Fatalf("LoadDraft = %+v, %v", draft, err)
 	}
-	if cfg.MFAProfile != "mfa" || len(cfg.Accounts) != 2 {
-		t.Errorf("unexpected template content: %+v", cfg)
+	if _, _, err := LoadDraft(filepath.Join(t.TempDir(), "absent")); err == nil {
+		t.Error("missing draft accepted")
 	}
-}
-
-func TestWriteTemplateWithoutSerialNeedsEditing(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := WriteTemplate(path, "", false); err != nil {
-		t.Fatalf("WriteTemplate: %v", err)
-	}
-	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "mfa_serial is not set") {
-		t.Fatalf("expected missing serial error, got %v", err)
-	}
-}
-
-func TestWriteTemplateRefusesOverwriteWithoutForce(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte("keep"), 0o600); err != nil {
+	broken := filepath.Join(t.TempDir(), "broken.yaml")
+	if err := os.WriteFile(broken, []byte("accounts: ["), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteTemplate(path, "", false); !errors.Is(err, ErrExists) {
-		t.Fatalf("expected ErrExists, got %v", err)
-	}
-	if err := WriteTemplate(path, "", true); err != nil {
-		t.Fatalf("forced WriteTemplate: %v", err)
+	if _, _, err := LoadDraft(broken); err == nil {
+		t.Error("broken draft accepted")
 	}
 }
 
-func TestWriteTemplateRejectsBadSerial(t *testing.T) {
-	err := WriteTemplate(filepath.Join(t.TempDir(), "c.yaml"), "not-an-arn", false)
-	if err == nil || !strings.Contains(err.Error(), "not an MFA device ARN") {
-		t.Fatalf("expected serial error, got %v", err)
-	}
-}
-
-func TestWriteTemplateFailsOnUnwritableLocation(t *testing.T) {
+func TestWriteFailures(t *testing.T) {
 	blocker := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteTemplate(filepath.Join(blocker, "sub", "c.yaml"), "", false); err == nil {
-		t.Fatal("expected mkdir error")
+	if err := Write(filepath.Join(blocker, "sub", "c.yaml"), nil); err == nil {
+		t.Error("expected mkdir error")
 	}
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "c.yaml"), 0o700); err != nil {
-		t.Fatal(err)
+	if err := Write(dir, nil); err == nil {
+		t.Error("expected write error")
 	}
-	if err := WriteTemplate(filepath.Join(dir, "c.yaml"), "", true); err == nil {
-		t.Fatal("expected write error")
+}
+
+func TestHelpers(t *testing.T) {
+	if !ValidMFASerial("arn:aws:iam::123456789012:mfa/jane") || ValidMFASerial("nope") {
+		t.Error("ValidMFASerial")
+	}
+	if !ValidProfile("prod") || ValidProfile("") || ValidProfile("a b") || ValidProfile("DEFAULT") {
+		t.Error("ValidProfile")
+	}
+	arn, err := RoleARN("123456789012", "OrganizationAccountAccessRole")
+	if err != nil || arn != "arn:aws:iam::123456789012:role/OrganizationAccountAccessRole" {
+		t.Errorf("RoleARN = %s, %v", arn, err)
+	}
+	if _, err := RoleARN("123", "Admin"); err == nil {
+		t.Error("short account ID accepted")
+	}
+	if _, err := RoleARN("123456789012", "bad role"); err == nil {
+		t.Error("bad role name accepted")
 	}
 }

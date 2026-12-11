@@ -24,11 +24,22 @@ Or from a clone: `make install` (copies to `/usr/local/bin`, `PREFIX=$HOME` for 
 ## Setup
 
 ```sh
-aws iam list-mfa-devices --profile default          # find your MFA device ARN
-aws-auth init --mfa-serial arn:aws:iam::<account>:mfa/<device>
+aws-auth setup
 ```
 
-This writes `~/.config/aws-auth/config.yaml` (or `$XDG_CONFIG_HOME/aws-auth/config.yaml`, or `$AWS_AUTH_CONFIG`):
+`setup` checks that `base_profile` works (`sts:GetCallerIdentity`), detects your MFA device (`iam:ListMFADevices`,
+with a choice when you have several and a manual prompt when the call is denied), asks for the accounts to assume
+and offers a first login. Run it again at any time: the current config is the starting point and the changes are
+shown before it is replaced.
+
+A team can share its accounts in a config file kept outside this repository; each member only adds their MFA device:
+
+```sh
+aws-auth setup --from team-accounts.yaml          # interactive
+aws-auth setup --from team-accounts.yaml --yes    # accept every default, no prompt
+```
+
+The config lives in `~/.config/aws-auth/config.yaml` (or `$XDG_CONFIG_HOME/aws-auth/config.yaml`, `$AWS_AUTH_CONFIG`, `--config`):
 
 ```yaml
 base_profile: default          # profile holding your permanent IAM keys

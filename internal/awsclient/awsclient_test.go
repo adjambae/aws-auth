@@ -1,4 +1,4 @@
-package stsclient
+package awsclient
 
 import (
 	"context"
@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
+	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/aws-sdk-go-v2/service/sts/types"
 )
@@ -59,7 +61,7 @@ var want = Credentials{AccessKeyID: "ASIA", SecretAccessKey: "secret", SessionTo
 
 func TestGetSessionTokenSendsMFAAndDuration(t *testing.T) {
 	api := &fakeAPI{creds: fullCreds()}
-	got, err := New(api).GetSessionToken(context.Background(), "arn:mfa", "123456", 12*time.Hour)
+	got, err := New(api, nil).GetSessionToken(context.Background(), "arn:mfa", "123456", 12*time.Hour)
 	if err != nil || got != want {
 		t.Fatalf("got %+v, %v", got, err)
 	}
@@ -70,7 +72,7 @@ func TestGetSessionTokenSendsMFAAndDuration(t *testing.T) {
 
 func TestAssumeRoleSendsRoleSessionAndDuration(t *testing.T) {
 	api := &fakeAPI{creds: fullCreds()}
-	got, err := New(api).AssumeRole(context.Background(), "arn:role", "aws-auth-jane", time.Hour)
+	got, err := New(api, nil).AssumeRole(context.Background(), "arn:role", "aws-auth-jane", time.Hour)
 	if err != nil || got != want {
 		t.Fatalf("got %+v, %v", got, err)
 	}
@@ -81,7 +83,7 @@ func TestAssumeRoleSendsRoleSessionAndDuration(t *testing.T) {
 
 func TestErrorsAreWrapped(t *testing.T) {
 	boom := errors.New("boom")
-	c := New(&fakeAPI{err: boom})
+	c := New(&fakeAPI{err: boom}, nil)
 	if _, err := c.GetSessionToken(context.Background(), "s", "c", time.Hour); !errors.Is(err, boom) {
 		t.Errorf("GetSessionToken err = %v", err)
 	}
@@ -97,7 +99,7 @@ func TestIncompleteCredentialsAreRejected(t *testing.T) {
 	partial := fullCreds()
 	partial.SessionToken = nil
 	for name, creds := range map[string]*types.Credentials{"nil": nil, "partial": partial} {
-		c := New(&fakeAPI{creds: creds})
+		c := New(&fakeAPI{creds: creds}, nil)
 		if _, err := c.AssumeRole(context.Background(), "r", "s", time.Hour); !errors.Is(err, ErrIncompleteResponse) {
 			t.Errorf("%s: err = %v", name, err)
 		}
@@ -105,11 +107,11 @@ func TestIncompleteCredentialsAreRejected(t *testing.T) {
 }
 
 func TestCallerARN(t *testing.T) {
-	arn, err := New(&fakeAPI{callerARN: aws.String("arn:aws:iam::1:user/jane")}).CallerARN(context.Background())
+	arn, err := New(&fakeAPI{callerARN: aws.String("arn:aws:iam::1:user/jane")}, nil).CallerARN(context.Background())
 	if err != nil || arn != "arn:aws:iam::1:user/jane" {
 		t.Fatalf("got %s, %v", arn, err)
 	}
-	if _, err := New(&fakeAPI{}).CallerARN(context.Background()); err == nil {
+	if _, err := New(&fakeAPI{}, nil).CallerARN(context.Background()); err == nil {
 		t.Fatal("expected empty ARN error")
 	}
 }
@@ -134,5 +136,42 @@ func TestSDKFactoryFromProfileLoadsSharedCredentials(t *testing.T) {
 func TestSDKFactoryFromCredentials(t *testing.T) {
 	if c := (SDKFactory{Region: "us-east-1"}).FromCredentials(want); c == nil {
 		t.Fatal("nil client")
+	}
+}
+
+type fakeIAM struct {
+	pages   []*iam.ListMFADevicesOutput
+	markers []*string
+	err     error
+}
+
+func (f *fakeIAM) ListMFADevices(_ context.Context, in *iam.ListMFADevicesInput, _ ...func(*iam.Options)) (*iam.ListMFADevicesOutput, error) {
+	f.markers = append(f.markers, in.Marker)
+	if f.err != nil {
+		return nil, f.err
+	}
+	page := f.pages[0]
+	f.pages = f.pages[1:]
+	return page, nil
+}
+
+func TestMFADevicesFollowsPages(t *testing.T) {
+	fake := &fakeIAM{pages: []*iam.ListMFADevicesOutput{
+		{MFADevices: []iamtypes.MFADevice{{SerialNumber: aws.String("arn:one")}, {}}, IsTruncated: true, Marker: aws.String("next")},
+		{MFADevices: []iamtypes.MFADevice{{SerialNumber: aws.String("arn:two")}}},
+	}}
+	serials, err := New(nil, fake).MFADevices(context.Background())
+	if err != nil || len(serials) != 2 || serials[0] != "arn:one" || serials[1] != "arn:two" {
+		t.Fatalf("serials = %v, %v", serials, err)
+	}
+	if fake.markers[0] != nil || *fake.markers[1] != "next" {
+		t.Errorf("markers = %v", fake.markers)
+	}
+}
+
+func TestMFADevicesError(t *testing.T) {
+	boom := errors.New("AccessDenied")
+	if _, err := New(nil, &fakeIAM{err: boom}).MFADevices(context.Background()); !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
 	}
 }

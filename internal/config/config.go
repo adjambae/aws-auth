@@ -2,9 +2,9 @@ package config
 
 import (
 	"bytes"
-	_ "embed"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,11 +31,10 @@ var (
 	profilePattern     = regexp.MustCompile(`^[A-Za-z0-9_.+@-]{1,64}$`)
 	regionPattern      = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-\d$`)
 
-	ErrNotFound = errors.New("config file not found")
-	ErrExists   = errors.New("config file already exists")
+	accountIDPattern = regexp.MustCompile(`^\d{12}$`)
+	roleNamePattern  = regexp.MustCompile(`^[\w+=,.@/-]{1,64}$`)
 
-	//go:embed template.yaml
-	template string
+	ErrNotFound = errors.New("config file not found")
 )
 
 type Account struct {
@@ -44,15 +43,15 @@ type Account struct {
 }
 
 type Config struct {
-	BaseProfile     string        `yaml:"base_profile"`
-	MFAProfile      string        `yaml:"mfa_profile"`
-	MFASerial       string        `yaml:"mfa_serial"`
-	Region          string        `yaml:"region"`
-	SessionName     string        `yaml:"session_name"`
-	SessionDuration time.Duration `yaml:"session_duration"`
-	RoleDuration    time.Duration `yaml:"role_duration"`
-	CredentialsFile string        `yaml:"credentials_file"`
-	Accounts        []Account     `yaml:"accounts"`
+	BaseProfile     string        `yaml:"base_profile,omitempty"`
+	MFAProfile      string        `yaml:"mfa_profile,omitempty"`
+	MFASerial       string        `yaml:"mfa_serial,omitempty"`
+	Region          string        `yaml:"region,omitempty"`
+	SessionName     string        `yaml:"session_name,omitempty"`
+	SessionDuration time.Duration `yaml:"session_duration,omitempty"`
+	RoleDuration    time.Duration `yaml:"role_duration,omitempty"`
+	CredentialsFile string        `yaml:"credentials_file,omitempty"`
+	Accounts        []Account     `yaml:"accounts,omitempty"`
 	Path            string        `yaml:"-"`
 }
 
@@ -95,7 +94,7 @@ func ExpandHome(path string) (string, error) {
 func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("%w: %s (run `aws-auth init --mfa-serial <arn>`)", ErrNotFound, path)
+		return nil, fmt.Errorf("%w: %s (run `aws-auth setup`)", ErrNotFound, path)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
@@ -104,20 +103,99 @@ func Load(path string) (*Config, error) {
 }
 
 func Parse(data []byte, path string) (*Config, error) {
+	draft, err := Decode(data, path)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := draft.Resolve()
+	if err != nil {
+		return nil, fmt.Errorf("invalid config %s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+func Decode(data []byte, path string) (*Config, error) {
 	var cfg Config
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
-	if err := decoder.Decode(&cfg); err != nil {
+	if err := decoder.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
 	}
 	cfg.Path = path
-	if err := cfg.applyDefaults(); err != nil {
+	return &cfg, nil
+}
+
+func LoadDraft(path string) (*Config, []byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read config: %w", err)
+	}
+	draft, err := Decode(data, path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return draft, data, nil
+}
+
+func (c *Config) WithDefaults() (*Config, error) {
+	resolved := *c
+	resolved.Accounts = append([]Account(nil), c.Accounts...)
+	if err := resolved.applyDefaults(); err != nil {
 		return nil, err
 	}
-	if err := cfg.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid config %s: %w", path, err)
+	return &resolved, nil
+}
+
+func (c *Config) Resolve() (*Config, error) {
+	resolved, err := c.WithDefaults()
+	if err != nil {
+		return nil, err
 	}
-	return &cfg, nil
+	if err := resolved.Validate(); err != nil {
+		return nil, err
+	}
+	return resolved, nil
+}
+
+func (c *Config) Render() ([]byte, error) {
+	var buf bytes.Buffer
+	encoder := yaml.NewEncoder(&buf)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(c); err != nil {
+		return nil, fmt.Errorf("encode config: %w", err)
+	}
+	if err := encoder.Close(); err != nil {
+		return nil, fmt.Errorf("encode config: %w", err)
+	}
+	return buf.Bytes(), nil
+}
+
+func Write(path string, content []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create config directory: %w", err)
+	}
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		return fmt.Errorf("write config: %w", err)
+	}
+	return nil
+}
+
+func ValidMFASerial(serial string) bool {
+	return mfaSerialPattern.MatchString(serial)
+}
+
+func ValidProfile(profile string) bool {
+	return len(profileProblems("profile", profile)) == 0 && profile != ""
+}
+
+func RoleARN(accountID, roleName string) (string, error) {
+	if !accountIDPattern.MatchString(accountID) {
+		return "", fmt.Errorf("account ID %q must be 12 digits", accountID)
+	}
+	if !roleNamePattern.MatchString(roleName) {
+		return "", fmt.Errorf("role name %q is not a valid IAM role name", roleName)
+	}
+	return "arn:aws:iam::" + accountID + ":role/" + roleName, nil
 }
 
 func (c *Config) applyDefaults() error {
@@ -145,7 +223,7 @@ func (c *Config) applyDefaults() error {
 func (c *Config) Validate() error {
 	var problems []string
 	if c.MFASerial == "" {
-		problems = append(problems, "mfa_serial is not set (ARN of your MFA device, see `aws iam list-mfa-devices`)")
+		problems = append(problems, "mfa_serial is not set (run `aws-auth setup`)")
 	} else if !mfaSerialPattern.MatchString(c.MFASerial) {
 		problems = append(problems, fmt.Sprintf("mfa_serial %q is not an MFA device ARN", c.MFASerial))
 	}
@@ -240,21 +318,4 @@ func (c *Config) profileNames() []string {
 		names[i] = account.Profile
 	}
 	return names
-}
-
-func WriteTemplate(path, mfaSerial string, force bool) error {
-	if _, err := os.Stat(path); err == nil && !force {
-		return fmt.Errorf("%w: %s (use --force to overwrite)", ErrExists, path)
-	}
-	if mfaSerial != "" && !mfaSerialPattern.MatchString(mfaSerial) {
-		return fmt.Errorf("%q is not an MFA device ARN", mfaSerial)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create config directory: %w", err)
-	}
-	content := strings.Replace(template, "{{MFA_SERIAL}}", fmt.Sprintf("%q", mfaSerial), 1)
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		return fmt.Errorf("write config: %w", err)
-	}
-	return nil
 }

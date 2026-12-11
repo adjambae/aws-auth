@@ -1,4 +1,4 @@
-package stsclient
+package awsclient
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	awscredentials "github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/aws-sdk-go-v2/service/sts/types"
 )
@@ -26,6 +27,7 @@ type Client interface {
 	GetSessionToken(ctx context.Context, serial, code string, duration time.Duration) (Credentials, error)
 	AssumeRole(ctx context.Context, roleARN, sessionName string, duration time.Duration) (Credentials, error)
 	CallerARN(ctx context.Context) (string, error)
+	MFADevices(ctx context.Context) ([]string, error)
 }
 
 type Factory interface {
@@ -39,12 +41,17 @@ type API interface {
 	GetCallerIdentity(ctx context.Context, in *sts.GetCallerIdentityInput, opts ...func(*sts.Options)) (*sts.GetCallerIdentityOutput, error)
 }
 
-type client struct {
-	api API
+type IAMAPI interface {
+	ListMFADevices(ctx context.Context, in *iam.ListMFADevicesInput, opts ...func(*iam.Options)) (*iam.ListMFADevicesOutput, error)
 }
 
-func New(api API) Client {
-	return &client{api: api}
+type client struct {
+	api    API
+	iamAPI IAMAPI
+}
+
+func New(api API, iamAPI IAMAPI) Client {
+	return &client{api: api, iamAPI: iamAPI}
 }
 
 func (c *client) GetSessionToken(ctx context.Context, serial, code string, duration time.Duration) (Credentials, error) {
@@ -82,6 +89,26 @@ func (c *client) CallerARN(ctx context.Context) (string, error) {
 	return *out.Arn, nil
 }
 
+func (c *client) MFADevices(ctx context.Context) ([]string, error) {
+	var serials []string
+	var marker *string
+	for {
+		out, err := c.iamAPI.ListMFADevices(ctx, &iam.ListMFADevicesInput{Marker: marker})
+		if err != nil {
+			return nil, fmt.Errorf("list MFA devices: %w", err)
+		}
+		for _, device := range out.MFADevices {
+			if device.SerialNumber != nil {
+				serials = append(serials, *device.SerialNumber)
+			}
+		}
+		if !out.IsTruncated || out.Marker == nil {
+			return serials, nil
+		}
+		marker = out.Marker
+	}
+}
+
 func convert(creds *types.Credentials) (Credentials, error) {
 	if creds == nil || creds.AccessKeyId == nil || creds.SecretAccessKey == nil || creds.SessionToken == nil || creds.Expiration == nil {
 		return Credentials{}, ErrIncompleteResponse
@@ -108,7 +135,7 @@ func (f SDKFactory) FromProfile(ctx context.Context, profile string) (Client, er
 	if err != nil {
 		return nil, fmt.Errorf("load AWS profile %q: %w", profile, err)
 	}
-	return New(sts.NewFromConfig(cfg)), nil
+	return New(sts.NewFromConfig(cfg), iam.NewFromConfig(cfg)), nil
 }
 
 func (f SDKFactory) FromCredentials(creds Credentials) Client {
@@ -116,5 +143,5 @@ func (f SDKFactory) FromCredentials(creds Credentials) Client {
 		Region:      f.Region,
 		Credentials: awscredentials.NewStaticCredentialsProvider(creds.AccessKeyID, creds.SecretAccessKey, creds.SessionToken),
 	}
-	return New(sts.NewFromConfig(cfg))
+	return New(sts.NewFromConfig(cfg), iam.NewFromConfig(cfg))
 }

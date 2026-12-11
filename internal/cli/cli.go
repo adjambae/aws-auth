@@ -14,9 +14,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/adjambae/aws-auth/internal/auth"
+	"github.com/adjambae/aws-auth/internal/awsclient"
 	"github.com/adjambae/aws-auth/internal/config"
 	"github.com/adjambae/aws-auth/internal/credentials"
-	"github.com/adjambae/aws-auth/internal/stsclient"
 )
 
 const timeLayout = "2006-01-02 15:04 MST"
@@ -27,7 +27,7 @@ type Deps struct {
 	Out        io.Writer
 	Err        io.Writer
 	Now        func() time.Time
-	NewFactory func(cfg *config.Config) stsclient.Factory
+	NewFactory func(cfg *config.Config) awsclient.Factory
 }
 
 func DefaultDeps(version string) Deps {
@@ -37,8 +37,8 @@ func DefaultDeps(version string) Deps {
 		Out:     os.Stdout,
 		Err:     os.Stderr,
 		Now:     time.Now,
-		NewFactory: func(cfg *config.Config) stsclient.Factory {
-			return stsclient.SDKFactory{Region: cfg.Region, CredentialsFile: cfg.CredentialsFile}
+		NewFactory: func(cfg *config.Config) awsclient.Factory {
+			return awsclient.SDKFactory{Region: cfg.Region, CredentialsFile: cfg.CredentialsFile}
 		},
 	}
 }
@@ -56,6 +56,7 @@ func Execute(ctx context.Context, d Deps, args []string) int {
 type app struct {
 	deps       Deps
 	configPath string
+	reader     *bufio.Reader
 }
 
 type loginFlags struct {
@@ -86,7 +87,7 @@ func NewRootCommand(d Deps) *cobra.Command {
 	root.SetVersionTemplate("aws-auth {{.Version}}\n")
 	root.PersistentFlags().StringVarP(&a.configPath, "config", "c", "", "config file (default $AWS_AUTH_CONFIG or ~/.config/aws-auth/config.yaml)")
 	addLoginFlags(root, &flags)
-	root.AddCommand(a.loginCommand(), a.statusCommand(), a.initCommand(), a.versionCommand())
+	root.AddCommand(a.loginCommand(), a.statusCommand(), a.setupCommand(), a.versionCommand())
 	return root
 }
 
@@ -120,22 +121,6 @@ func (a *app) statusCommand() *cobra.Command {
 			return a.status()
 		},
 	}
-}
-
-func (a *app) initCommand() *cobra.Command {
-	var serial string
-	var force bool
-	cmd := &cobra.Command{
-		Use:   "init",
-		Short: "Create a config file from an example to edit",
-		Args:  cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
-			return a.init(serial, force)
-		},
-	}
-	cmd.Flags().StringVar(&serial, "mfa-serial", "", "ARN of your MFA device (aws iam list-mfa-devices --profile default)")
-	cmd.Flags().BoolVar(&force, "force", false, "overwrite an existing config file")
-	return cmd
 }
 
 func (a *app) versionCommand() *cobra.Command {
@@ -188,7 +173,14 @@ func (a *app) login(ctx context.Context, flags loginFlags) error {
 
 func (a *app) prompt(context.Context) (string, error) {
 	fmt.Fprint(a.deps.Err, "Enter MFA code: ")
-	line, err := bufio.NewReader(a.deps.In).ReadString('\n')
+	return a.readLine()
+}
+
+func (a *app) readLine() (string, error) {
+	if a.reader == nil {
+		a.reader = bufio.NewReader(a.deps.In)
+	}
+	line, err := a.reader.ReadString('\n')
 	if err != nil && (!errors.Is(err, io.EOF) || line == "") {
 		return "", err
 	}
@@ -262,19 +254,4 @@ func formatDuration(d time.Duration) string {
 	}
 	text := d.String()
 	return strings.TrimSuffix(text, "0s")
-}
-
-func (a *app) init(serial string, force bool) error {
-	path, err := a.resolveConfigPath()
-	if err != nil {
-		return err
-	}
-	if err := config.WriteTemplate(path, serial, force); err != nil {
-		return err
-	}
-	fmt.Fprintf(a.deps.Out, "Config written to %s\n", path)
-	if serial == "" {
-		fmt.Fprintln(a.deps.Out, "Set mfa_serial in it before logging in (list your devices: aws iam list-mfa-devices --profile default).")
-	}
-	return nil
 }
