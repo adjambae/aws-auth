@@ -1,0 +1,11 @@
+base_profile: default
+mfa_profile: mfa
+mfa_serial: {{MFA_SERIAL}}
+region: us-east-1
+session_duration: 12h
+role_duration: 1h
+accounts:
+  - profile: production
+    role_arn: arn:aws:iam::111111111111:role/OrganizationAccountAccessRole
+  - profile: staging
+    role_arn: arn:aws:iam::222222222222:role/OrganizationAccountAccessRole
