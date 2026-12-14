@@ -21,20 +21,18 @@ The role session name is `aws-auth-<IAM user name>` unless `session_name` is set
 
 Download the archive for your platform from the **[latest release](https://github.com/adjambae/aws-auth/releases/latest)**:
 `darwin_arm64` (Apple Silicon Mac), `darwin_amd64` (Intel Mac), `linux_amd64` or `linux_arm64`. It contains a single
-binary with no other dependency. From a terminal, with the checksum verified (set `VERSION` to the latest release):
+binary with no other dependency. From a terminal:
 
 ```sh
-VERSION=1.0.1
-OS=darwin      # or linux
-ARCH=arm64     # or amd64
-FILE=aws-auth_${VERSION}_${OS}_${ARCH}.tar.gz
-curl -fsSLO https://github.com/adjambae/aws-auth/releases/download/v${VERSION}/${FILE}
-curl -fsSLO https://github.com/adjambae/aws-auth/releases/download/v${VERSION}/checksums.txt
-grep " ${FILE}$" checksums.txt | shasum -a 256 -c -
-tar -xzf "${FILE}" aws-auth
-sudo install -m 0755 aws-auth /usr/local/bin/aws-auth
-aws-auth version
+FILE=aws-auth_darwin_arm64.tar.gz    # or aws-auth_darwin_amd64, aws-auth_linux_amd64, aws-auth_linux_arm64
+curl -fsSLO https://github.com/adjambae/aws-auth/releases/latest/download/$FILE
+curl -fsSL https://github.com/adjambae/aws-auth/releases/latest/download/checksums.txt | grep " $FILE$" | shasum -a 256 -c -
+tar -xzf $FILE aws-auth && sudo install -m 0755 aws-auth /usr/local/bin/ && aws-auth version
 ```
+
+The third line checks the download against the release checksums and prints `OK`.
+
+Releases up to v1.0.1 name their archives `aws-auth_<version>_<os>_<arch>.tar.gz`.
 
 The macOS binaries are not signed by Apple. Downloaded with `curl` they run as is; downloaded with a browser, macOS
 blocks them until you remove the quarantine flag: `xattr -d com.apple.quarantine aws-auth`.
