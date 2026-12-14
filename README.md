@@ -101,12 +101,32 @@ aws-auth -f                    # force a new MFA session
 aws-auth -p production         # refresh some accounts only
 aws-auth status                # expiry of every managed profile
 aws-auth doctor                # check config, base profile, MFA device and clock
+aws-auth credential-process production   # JSON credentials for credential_process (see below)
 aws-auth version
 ```
 
 The exit code is `1` when any account fails; the other accounts are still written. Common AWS errors (refused MFA
 code, role trust policy, unknown access key, clock skew, role duration too long, network) are followed by a `hint:`
 line saying what to check.
+
+### Automatic refresh with `credential_process`
+
+The AWS CLI and SDKs can ask `aws-auth` for credentials themselves, so an expired role is renewed on the fly while the
+MFA session (12 h by default) is valid. Add a profile with **another name** than the one `aws-auth` writes, otherwise the
+static keys of `~/.aws/credentials` take precedence:
+
+```ini
+# ~/.aws/config
+[profile production-auto]
+credential_process = /opt/homebrew/bin/aws-auth credential-process production
+region = eu-west-1
+```
+
+Then `aws s3 ls --profile production-auto` works for the whole MFA session. `credential-process` returns the stored role
+while it has more than 5 minutes left, otherwise assumes it again with the stored MFA session and stores the result. It
+never asks for an MFA code (no terminal is attached): once the MFA session has expired, it fails with a message telling
+you to run `aws-auth`. Use the absolute path of the binary (`command -v aws-auth`), since the AWS CLI does not always
+inherit your shell `PATH`.
 
 ### Troubleshooting
 

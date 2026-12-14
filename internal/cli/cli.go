@@ -94,7 +94,7 @@ func NewRootCommand(d Deps) *cobra.Command {
 	root.SetVersionTemplate("aws-auth {{.Version}}\n")
 	root.PersistentFlags().StringVarP(&a.configPath, "config", "c", "", "config file (default $AWS_AUTH_CONFIG or ~/.config/aws-auth/config.yaml)")
 	addLoginFlags(root, &flags)
-	root.AddCommand(a.loginCommand(), a.statusCommand(), a.setupCommand(), a.doctorCommand(), a.versionCommand())
+	root.AddCommand(a.loginCommand(), a.statusCommand(), a.setupCommand(), a.doctorCommand(), a.credentialProcessCommand(), a.versionCommand())
 	return root
 }
 

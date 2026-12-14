@@ -449,3 +449,131 @@ func TestLoginLockFailure(t *testing.T) {
 		t.Error("prompted despite lock failure")
 	}
 }
+
+func storeProfile(t *testing.T, cfg *config.Config, profile string, c awsclient.Credentials) {
+	t.Helper()
+	file, err := credentials.Load(cfg.CredentialsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Set(profile, toEntry(c))
+	if err := file.Save(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCredentialsReturnsStoredRoleWhileValid(t *testing.T) {
+	cfg := testConfig(t)
+	factory := &fakeFactory{}
+	service, prompts := newService(cfg, factory, "")
+	storeProfile(t, cfg, "prod", creds("ROLE", now.Add(30*time.Minute)))
+	got, err := service.Credentials(context.Background(), "prod")
+	if err != nil || got.AccessKeyID != "ROLE" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if len(factory.assumeCalls) != 0 || *prompts != 0 {
+		t.Errorf("unexpected calls: %v, prompts %d", factory.assumeCalls, *prompts)
+	}
+}
+
+func TestCredentialsAssumesRoleWithStoredMFASession(t *testing.T) {
+	cfg := testConfig(t)
+	factory := &fakeFactory{}
+	service, prompts := newService(cfg, factory, "")
+	storeMFASession(t, cfg, now.Add(time.Hour))
+	storeProfile(t, cfg, "prod", creds("OLD", now.Add(2*time.Minute)))
+	got, err := service.Credentials(context.Background(), "prod")
+	if err != nil || got.AccessKeyID != cfg.Accounts[0].RoleARN {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if want := "creds:STORED|" + cfg.Accounts[0].RoleARN + "|aws-auth-jane.doe|1h0m0s"; len(factory.assumeCalls) != 1 || factory.assumeCalls[0] != want {
+		t.Errorf("assume calls = %v, want %q", factory.assumeCalls, want)
+	}
+	if entry := loadEntry(t, cfg, "prod"); entry.AccessKeyID != cfg.Accounts[0].RoleARN {
+		t.Errorf("stored entry = %+v", entry)
+	}
+	if *prompts != 0 || len(factory.sessionCalls) != 0 {
+		t.Errorf("prompted %d times, session calls %v", *prompts, factory.sessionCalls)
+	}
+}
+
+func TestCredentialsErrors(t *testing.T) {
+	assumeErr := errors.New("AccessDenied")
+	callerErr := errors.New("caller failed")
+	tests := []struct {
+		name    string
+		profile string
+		prepare func(t *testing.T, cfg *config.Config, f *fakeFactory)
+		want    error
+		wantMsg string
+	}{
+		{name: "unknown profile", profile: "nope", wantMsg: "nope"},
+		{name: "no MFA session", profile: "prod", want: ErrMFASessionExpired},
+		{
+			name:    "expired MFA session",
+			profile: "prod",
+			prepare: func(t *testing.T, cfg *config.Config, _ *fakeFactory) { storeMFASession(t, cfg, now.Add(time.Minute)) },
+			want:    ErrMFASessionExpired,
+		},
+		{
+			name:    "session from another device",
+			profile: "prod",
+			prepare: func(t *testing.T, cfg *config.Config, _ *fakeFactory) {
+				storeMFASession(t, cfg, now.Add(time.Hour))
+				cfg.MFASerial = "arn:aws:iam::123456789012:mfa/other"
+			},
+			want: ErrMFASessionExpired,
+		},
+		{
+			name:    "role refused",
+			profile: "prod",
+			prepare: func(t *testing.T, cfg *config.Config, f *fakeFactory) {
+				storeMFASession(t, cfg, now.Add(time.Hour))
+				f.assumeErr = map[string]error{cfg.Accounts[0].RoleARN: assumeErr}
+			},
+			want: assumeErr,
+		},
+		{
+			name:    "session name lookup fails",
+			profile: "prod",
+			prepare: func(t *testing.T, cfg *config.Config, f *fakeFactory) {
+				storeMFASession(t, cfg, now.Add(time.Hour))
+				f.callerErr = callerErr
+			},
+			want: callerErr,
+		},
+		{
+			name:    "credentials file unreadable",
+			profile: "prod",
+			prepare: func(t *testing.T, cfg *config.Config, _ *fakeFactory) {
+				if err := os.WriteFile(cfg.CredentialsFile, []byte("[broken\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantMsg: "credentials",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := testConfig(t)
+			factory := &fakeFactory{}
+			if tt.prepare != nil {
+				tt.prepare(t, cfg, factory)
+			}
+			service, prompts := newService(cfg, factory, "123456")
+			_, err := service.Credentials(context.Background(), tt.profile)
+			if err == nil {
+				t.Fatal("no error")
+			}
+			if tt.want != nil && !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+			if tt.wantMsg != "" && !strings.Contains(err.Error(), tt.wantMsg) {
+				t.Errorf("err = %v, want it to mention %q", err, tt.wantMsg)
+			}
+			if *prompts != 0 {
+				t.Error("prompted for an MFA code")
+			}
+		})
+	}
+}
