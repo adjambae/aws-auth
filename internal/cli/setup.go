@@ -42,7 +42,7 @@ func (a *app) setupCommand() *cobra.Command {
 			return a.setup(cmd.Context(), flags)
 		},
 	}
-	cmd.Flags().StringVar(&flags.from, "from", "", "start from this config file (for example a team config shared outside the repository)")
+	cmd.Flags().StringVar(&flags.from, "from", "", "start from this config file or https:// URL (for example a team config shared outside the repository)")
 	cmd.Flags().StringVar(&flags.mfaSerial, "mfa-serial", "", "ARN of your MFA device, skips the detection")
 	cmd.Flags().BoolVarP(&flags.yes, "yes", "y", false, "accept every default without asking")
 	cmd.Flags().BoolVar(&flags.noLogin, "no-login", false, "do not offer to log in once the config is written")
@@ -100,7 +100,7 @@ func (a *app) setup(ctx context.Context, flags setupFlags) error {
 	if err != nil {
 		return err
 	}
-	draft, existing, err := startingDraft(path, flags.from)
+	draft, existing, err := a.startingDraft(ctx, path, flags.from)
 	if err != nil {
 		return err
 	}
@@ -159,7 +159,7 @@ func (a *app) setup(ctx context.Context, flags setupFlags) error {
 	return a.login(ctx, loginFlags{})
 }
 
-func startingDraft(path, from string) (*config.Config, []byte, error) {
+func (a *app) startingDraft(ctx context.Context, path, from string) (*config.Config, []byte, error) {
 	current, existing, err := config.LoadDraft(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, err
@@ -170,11 +170,7 @@ func startingDraft(path, from string) (*config.Config, []byte, error) {
 		}
 		return current, existing, nil
 	}
-	fromPath, err := config.ExpandHome(from)
-	if err != nil {
-		return nil, nil, err
-	}
-	draft, _, err := config.LoadDraft(fromPath)
+	draft, err := a.sourceDraft(ctx, from)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -183,6 +179,18 @@ func startingDraft(path, from string) (*config.Config, []byte, error) {
 	}
 	draft.Path = path
 	return draft, existing, nil
+}
+
+func (a *app) sourceDraft(ctx context.Context, from string) (*config.Config, error) {
+	if isURL(from) {
+		return a.fetchDraft(ctx, from)
+	}
+	fromPath, err := config.ExpandHome(from)
+	if err != nil {
+		return nil, err
+	}
+	draft, _, err := config.LoadDraft(fromPath)
+	return draft, err
 }
 
 func (a *app) chooseMFASerial(ctx context.Context, client awsclient.Client, current string, flags setupFlags, ask asker) (string, error) {

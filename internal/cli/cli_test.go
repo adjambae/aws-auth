@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,12 +78,13 @@ type harness struct {
 	factory     *fakeFactory
 	out, err    bytes.Buffer
 	in          string
+	httpClient  *http.Client
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	dir := t.TempDir()
-	h := &harness{dir: dir, configPath: filepath.Join(dir, "config.yaml"), credentials: filepath.Join(dir, "credentials"), factory: &fakeFactory{}}
+	h := &harness{dir: dir, configPath: filepath.Join(dir, "config.yaml"), credentials: filepath.Join(dir, "credentials"), factory: &fakeFactory{}, httpClient: &http.Client{}}
 	content := "mfa_profile: mfa\nmfa_serial: arn:aws:iam::123456789012:mfa/jane\ncredentials_file: " + h.credentials + "\naccounts:\n" +
 		"  - profile: prod\n    role_arn: arn:aws:iam::111111111111:role/Admin\n" +
 		"  - profile: test\n    role_arn: arn:aws:iam::222222222222:role/Admin\n"
@@ -102,6 +104,7 @@ func (h *harness) run(args ...string) int {
 		Err:        &h.err,
 		Now:        func() time.Time { return now },
 		NewFactory: func(*config.Config) awsclient.Factory { return h.factory },
+		HTTPClient: h.httpClient,
 	}
 	return Execute(context.Background(), deps, args)
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -29,6 +30,7 @@ type Deps struct {
 	Err        io.Writer
 	Now        func() time.Time
 	NewFactory func(cfg *config.Config) awsclient.Factory
+	HTTPClient *http.Client
 }
 
 func DefaultDeps(version string) Deps {
@@ -41,6 +43,7 @@ func DefaultDeps(version string) Deps {
 		NewFactory: func(cfg *config.Config) awsclient.Factory {
 			return awsclient.SDKFactory{Region: cfg.Region, CredentialsFile: cfg.CredentialsFile}
 		},
+		HTTPClient: &http.Client{Timeout: 10 * time.Second},
 	}
 }
 

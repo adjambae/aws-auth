@@ -70,7 +70,11 @@ A team can share its accounts in a config file kept outside this repository; eac
 ```sh
 aws-auth setup --from team-accounts.yaml          # interactive
 aws-auth setup --from team-accounts.yaml --yes    # accept every default, no prompt
+aws-auth setup --from https://intranet.example.com/aws/team-accounts.yaml
 ```
+
+`--from` also takes an `https://` URL (1 MiB at most, HTTPS only, redirects included). A downloaded config cannot set
+`credentials_file`, so a shared file can never redirect where your credentials are written.
 
 The config lives in `~/.config/aws-auth/config.yaml` (or `$XDG_CONFIG_HOME/aws-auth/config.yaml`, `$AWS_AUTH_CONFIG`, `--config`):
 
