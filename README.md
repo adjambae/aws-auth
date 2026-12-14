@@ -17,6 +17,15 @@ The role session name is `aws-auth-<IAM user name>` unless `session_name` is set
 
 ## Install
 
+### Homebrew (macOS and Linux)
+
+```sh
+brew install --cask adjambae/tap/aws-auth
+brew upgrade --cask aws-auth      # later, to update
+```
+
+The cask installs the binary and the shell completion, and clears the macOS quarantine flag.
+
 ### Prebuilt binary
 
 Download the archive for your platform from the **[latest release](https://github.com/adjambae/aws-auth/releases/latest)**:
@@ -94,8 +103,8 @@ The exit code is `1` when any account fails; the other accounts are still writte
 
 ### Shell completion
 
-Commands and flags complete with Tab once the completion script is loaded. Add the line for your shell to its
-startup file, then open a new terminal:
+Commands and flags complete with Tab once the completion script is loaded. Homebrew sets it up for you; otherwise
+add the line for your shell to its startup file, then open a new terminal:
 
 ```sh
 source <(aws-auth completion zsh)          # ~/.zshrc (needs compinit, enabled by Oh My Zsh and most setups)
@@ -113,6 +122,9 @@ make verify    # gofmt, go vet, golangci-lint, tests with -race and coverage, bu
 
 Releases are built by [GoReleaser](https://goreleaser.com) in GitHub Actions: pushing a `v*` tag runs the checks,
 builds the archives and attaches them, with `checksums.txt`, to a draft release to review and publish.
+The Homebrew cask is pushed to [adjambae/homebrew-tap](https://github.com/adjambae/homebrew-tap) when the
+`HOMEBREW_TAP_TOKEN` secret (a fine-grained token with write access to that repository's contents) is set; without it
+the step is skipped.
 `make snapshot` builds the same archives locally in `dist/` without publishing anything.
 
 STS is behind the `stsclient.Client` interface; tests use fakes and never call AWS.
