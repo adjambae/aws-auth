@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -40,6 +42,8 @@ func TestHint(t *testing.T) {
 		{"other validation error", apiError("AssumeRole", "ValidationError", "bad session name"), ""},
 		{"missing base profile", fmt.Errorf("load: %w", awsconfig.SharedConfigProfileNotExistError{Profile: "default"}), "permanent keys"},
 		{"network failure", fmt.Errorf("send: %w", &net.DNSError{Err: "no such host", Name: "sts.amazonaws.com"}), "internet connection"},
+		{"connection refused", fmt.Errorf("send: %w", &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}), "internet connection"},
+		{"file error is not a network error", fmt.Errorf("open lock file: %w", &os.PathError{Op: "open", Path: "/dev/null.lock", Err: syscall.EPERM}), ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

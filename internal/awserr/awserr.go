@@ -21,8 +21,9 @@ func Hint(err error) string {
 	if errors.As(err, &apiErr) {
 		return apiHint(operationName(err), apiErr)
 	}
-	var netErr net.Error
-	if errors.As(err, &netErr) {
+	var dnsErr *net.DNSError
+	var opErr *net.OpError
+	if errors.As(err, &dnsErr) || errors.As(err, &opErr) {
 		return "AWS could not be reached: check your internet connection, VPN or proxy"
 	}
 	return ""
