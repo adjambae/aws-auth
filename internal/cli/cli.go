@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -15,19 +16,23 @@ import (
 
 	"github.com/adjambae/aws-auth/internal/auth"
 	"github.com/adjambae/aws-auth/internal/awsclient"
+	"github.com/adjambae/aws-auth/internal/awserr"
 	"github.com/adjambae/aws-auth/internal/config"
 	"github.com/adjambae/aws-auth/internal/credentials"
+	"github.com/adjambae/aws-auth/internal/update"
 )
 
 const timeLayout = "2006-01-02 15:04 MST"
 
 type Deps struct {
-	Version    string
-	In         io.Reader
-	Out        io.Writer
-	Err        io.Writer
-	Now        func() time.Time
-	NewFactory func(cfg *config.Config) awsclient.Factory
+	Version      string
+	In           io.Reader
+	Out          io.Writer
+	Err          io.Writer
+	Now          func() time.Time
+	NewFactory   func(cfg *config.Config) awsclient.Factory
+	HTTPClient   *http.Client
+	UpdateNotice func(ctx context.Context) string
 }
 
 func DefaultDeps(version string) Deps {
@@ -40,7 +45,21 @@ func DefaultDeps(version string) Deps {
 		NewFactory: func(cfg *config.Config) awsclient.Factory {
 			return awsclient.SDKFactory{Region: cfg.Region, CredentialsFile: cfg.CredentialsFile}
 		},
+		HTTPClient: &http.Client{Timeout: 10 * time.Second},
+		UpdateNotice: update.Checker{
+			Enabled:   os.Getenv("AWS_AUTH_NO_UPDATE_CHECK") == "" && isTerminal(os.Stderr),
+			Current:   version,
+			CachePath: update.DefaultCachePath(),
+			Client:    &http.Client{},
+			Now:       time.Now,
+			URL:       update.LatestReleaseURL,
+		}.Notice,
 	}
+}
+
+func isTerminal(file *os.File) bool {
+	info, err := file.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 func Execute(ctx context.Context, d Deps, args []string) int {
@@ -48,6 +67,9 @@ func Execute(ctx context.Context, d Deps, args []string) int {
 	cmd.SetArgs(args)
 	if err := cmd.ExecuteContext(ctx); err != nil {
 		fmt.Fprintf(d.Err, "aws-auth: %v\n", err)
+		if hint := awserr.Hint(err); hint != "" {
+			fmt.Fprintf(d.Err, "hint: %s\n", hint)
+		}
 		return 1
 	}
 	return 0
@@ -87,7 +109,7 @@ func NewRootCommand(d Deps) *cobra.Command {
 	root.SetVersionTemplate("aws-auth {{.Version}}\n")
 	root.PersistentFlags().StringVarP(&a.configPath, "config", "c", "", "config file (default $AWS_AUTH_CONFIG or ~/.config/aws-auth/config.yaml)")
 	addLoginFlags(root, &flags)
-	root.AddCommand(a.loginCommand(), a.statusCommand(), a.setupCommand(), a.versionCommand())
+	root.AddCommand(a.loginCommand(), a.statusCommand(), a.setupCommand(), a.doctorCommand(), a.credentialProcessCommand(), a.versionCommand())
 	return root
 }
 
@@ -168,7 +190,17 @@ func (a *app) login(ctx context.Context, flags loginFlags) error {
 	if failures := report.Failures(); failures > 0 {
 		return fmt.Errorf("%d of %d profile(s) failed", failures, len(report.Accounts))
 	}
+	a.notifyUpdate(ctx)
 	return nil
+}
+
+func (a *app) notifyUpdate(ctx context.Context) {
+	if a.deps.UpdateNotice == nil {
+		return
+	}
+	if notice := a.deps.UpdateNotice(ctx); notice != "" {
+		fmt.Fprintln(a.deps.Err, notice)
+	}
 }
 
 func (a *app) prompt(context.Context) (string, error) {
@@ -201,6 +233,9 @@ func (a *app) printReport(cfg *config.Config, report auth.Report, verbose bool) 
 	for _, account := range report.Accounts {
 		if account.Err != nil {
 			fmt.Fprintf(w, "  FAILED\t%s\t%v\n", account.Profile, account.Err)
+			if hint := awserr.Hint(account.Err); hint != "" {
+				fmt.Fprintf(w, "\t\thint: %s\n", hint)
+			}
 			continue
 		}
 		fmt.Fprintf(w, "  ok\t%s\t%s\n", account.Profile, a.validity(account.Expiration))

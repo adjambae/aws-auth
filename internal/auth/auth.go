@@ -24,7 +24,9 @@ var (
 	mfaCodePattern         = regexp.MustCompile(`^\d{6}$`)
 	invalidSessionNameChar = regexp.MustCompile(`[^\w+=,.@-]`)
 
-	ErrInvalidMFACode = errors.New("the MFA code must be 6 digits")
+	ErrInvalidMFACode    = errors.New("the MFA code must be 6 digits")
+	ErrMFASessionExpired = errors.New("the MFA session has expired: run aws-auth in a terminal to enter a new MFA code")
+	ErrPermanentKeys     = errors.New("holds permanent keys (no aws_session_token), refusing to overwrite it: pick another profile name in the config")
 )
 
 type Prompter func(ctx context.Context) (string, error)
@@ -81,6 +83,13 @@ func (s *Service) Login(ctx context.Context, opts Options) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
+	targets := []string{s.Config.MFAProfile}
+	for _, account := range accounts {
+		targets = append(targets, account.Profile)
+	}
+	if err := guardPermanentKeys(file, targets...); err != nil {
+		return Report{}, err
+	}
 	report := Report{MFAProfile: s.Config.MFAProfile, Credentials: file.Path()}
 
 	session, reused, err := s.mfaSession(ctx, file, opts)
@@ -127,10 +136,67 @@ func (s *Service) saveAndWrap(file *credentials.File, cause error, reused bool) 
 	return cause
 }
 
+func (s *Service) Credentials(ctx context.Context, profile string) (awsclient.Credentials, error) {
+	accounts, err := s.Config.SelectAccounts([]string{profile})
+	if err != nil {
+		return awsclient.Credentials{}, err
+	}
+	unlock, err := credentials.Lock(s.Config.CredentialsFile)
+	if err != nil {
+		return awsclient.Credentials{}, err
+	}
+	defer unlock()
+	file, err := credentials.Load(s.Config.CredentialsFile)
+	if err != nil {
+		return awsclient.Credentials{}, err
+	}
+	if err := guardPermanentKeys(file, profile); err != nil {
+		return awsclient.Credentials{}, err
+	}
+	if entry, ok := file.Get(profile); ok && entry.ValidAt(s.Now().Add(MinRemainingTime)) {
+		return fromEntry(entry), nil
+	}
+	session, ok := s.storedSession(file)
+	if !ok {
+		return awsclient.Credentials{}, ErrMFASessionExpired
+	}
+	client := s.Factory.FromCredentials(session)
+	sessionName, err := s.sessionName(ctx, client)
+	if err != nil {
+		return awsclient.Credentials{}, err
+	}
+	creds, err := client.AssumeRole(ctx, accounts[0].RoleARN, sessionName, s.Config.RoleDuration)
+	if err != nil {
+		return awsclient.Credentials{}, err
+	}
+	file.Set(profile, toEntry(creds))
+	if err := file.Save(); err != nil {
+		return awsclient.Credentials{}, err
+	}
+	return creds, nil
+}
+
+func guardPermanentKeys(file *credentials.File, profiles ...string) error {
+	for _, profile := range profiles {
+		if entry, ok := file.Get(profile); ok && entry.AccessKeyID != "" && entry.SessionToken == "" {
+			return fmt.Errorf("profile %q in %s %w", profile, file.Path(), ErrPermanentKeys)
+		}
+	}
+	return nil
+}
+
+func (s *Service) storedSession(file *credentials.File) (awsclient.Credentials, bool) {
+	entry, ok := file.Get(s.Config.MFAProfile)
+	if !ok || entry.MFASerial != s.Config.MFASerial || !entry.ValidAt(s.Now().Add(MinRemainingTime)) {
+		return awsclient.Credentials{}, false
+	}
+	return fromEntry(entry), true
+}
+
 func (s *Service) mfaSession(ctx context.Context, file *credentials.File, opts Options) (awsclient.Credentials, bool, error) {
 	if !opts.ForceMFA && opts.MFACode == "" {
-		if entry, ok := file.Get(s.Config.MFAProfile); ok && entry.MFASerial == s.Config.MFASerial && entry.ValidAt(s.Now().Add(MinRemainingTime)) {
-			return fromEntry(entry), true, nil
+		if session, ok := s.storedSession(file); ok {
+			return session, true, nil
 		}
 	}
 	code := opts.MFACode

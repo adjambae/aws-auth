@@ -28,7 +28,7 @@ archives:
   - id: aws-auth
     formats:
       - tar.gz
-    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
     files:
       - LICENSE
       - README.md
@@ -36,6 +36,37 @@ archives:
 checksum:
   name_template: checksums.txt
   algorithm: sha256
+
+homebrew_casks:
+  - name: aws-auth
+    ids:
+      - aws-auth
+    binaries:
+      - aws-auth
+    description: Refresh AWS credentials with MFA and assume a role on every configured account
+    homepage: https://github.com/adjambae/aws-auth
+    license: MIT
+    repository:
+      owner: adjambae
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    directory: Casks
+    commit_msg_template: "chore(cask): aws-auth {{ .Tag }}"
+    skip_upload: '{{ if isEnvSet "HOMEBREW_TAP_TOKEN" }}false{{ else }}true{{ end }}'
+    generate_completions_from_executable:
+      executable: aws-auth
+      args:
+        - completion
+      shells:
+        - bash
+        - zsh
+        - fish
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/aws-auth"]
+          end
 
 changelog:
   disable: true

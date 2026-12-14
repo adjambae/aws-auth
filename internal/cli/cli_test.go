@@ -3,12 +3,16 @@ package cli
 import (
 	"bytes"
 	"context"
-	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/smithy-go"
 
 	"github.com/adjambae/aws-auth/internal/awsclient"
 	"github.com/adjambae/aws-auth/internal/config"
@@ -31,7 +35,7 @@ func (c fakeClient) GetSessionToken(_ context.Context, _, code string, d time.Du
 
 func (c fakeClient) AssumeRole(_ context.Context, roleARN, _ string, d time.Duration) (awsclient.Credentials, error) {
 	if roleARN == c.f.failRole {
-		return awsclient.Credentials{}, errors.New("AccessDenied")
+		return awsclient.Credentials{}, &smithy.OperationError{ServiceID: "STS", OperationName: "AssumeRole", Err: &smithy.GenericAPIError{Code: "AccessDenied", Message: "not authorized"}}
 	}
 	return awsclient.Credentials{AccessKeyID: roleARN, SecretAccessKey: "s", SessionToken: "t", Expiration: now.Add(d)}, nil
 }
@@ -43,17 +47,24 @@ func (c fakeClient) CallerARN(context.Context) (string, error) {
 	return "arn:aws:iam::123456789012:user/jane", nil
 }
 
+func (c fakeClient) Identity(ctx context.Context) (awsclient.Identity, error) {
+	arn, err := c.CallerARN(ctx)
+	return awsclient.Identity{ARN: arn, ClockSkew: c.f.skew, SkewKnown: !c.f.skewUnknown}, err
+}
+
 func (c fakeClient) MFADevices(context.Context) ([]string, error) {
 	return c.f.devices, c.f.devicesErr
 }
 
 type fakeFactory struct {
-	failRole   string
-	codes      []string
-	devices    []string
-	devicesErr error
-	callerErr  error
-	profileErr error
+	failRole    string
+	codes       []string
+	devices     []string
+	devicesErr  error
+	callerErr   error
+	profileErr  error
+	skew        time.Duration
+	skewUnknown bool
 }
 
 func (f *fakeFactory) FromProfile(context.Context, string) (awsclient.Client, error) {
@@ -74,12 +85,14 @@ type harness struct {
 	factory     *fakeFactory
 	out, err    bytes.Buffer
 	in          string
+	httpClient  *http.Client
+	notice      string
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	dir := t.TempDir()
-	h := &harness{dir: dir, configPath: filepath.Join(dir, "config.yaml"), credentials: filepath.Join(dir, "credentials"), factory: &fakeFactory{}}
+	h := &harness{dir: dir, configPath: filepath.Join(dir, "config.yaml"), credentials: filepath.Join(dir, "credentials"), factory: &fakeFactory{}, httpClient: &http.Client{}}
 	content := "mfa_profile: mfa\nmfa_serial: arn:aws:iam::123456789012:mfa/jane\ncredentials_file: " + h.credentials + "\naccounts:\n" +
 		"  - profile: prod\n    role_arn: arn:aws:iam::111111111111:role/Admin\n" +
 		"  - profile: test\n    role_arn: arn:aws:iam::222222222222:role/Admin\n"
@@ -99,6 +112,10 @@ func (h *harness) run(args ...string) int {
 		Err:        &h.err,
 		Now:        func() time.Time { return now },
 		NewFactory: func(*config.Config) awsclient.Factory { return h.factory },
+		HTTPClient: h.httpClient,
+		UpdateNotice: func(context.Context) string {
+			return h.notice
+		},
 	}
 	return Execute(context.Background(), deps, args)
 }
@@ -163,8 +180,23 @@ func TestLoginReportsFailedProfilesWithExitCode(t *testing.T) {
 	if code := h.run("-c", h.configPath, "-m", "123456"); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
-	if !strings.Contains(h.out.String(), "FAILED  prod  AccessDenied") || !strings.Contains(h.err.String(), "1 of 2 profile(s) failed") {
-		t.Errorf("stdout:\n%s\nstderr:\n%s", h.out.String(), h.err.String())
+	out := h.out.String()
+	if !strings.Contains(out, "FAILED  prod  operation error STS: AssumeRole") || !strings.Contains(h.err.String(), "1 of 2 profile(s) failed") {
+		t.Errorf("stdout:\n%s\nstderr:\n%s", out, h.err.String())
+	}
+	if !strings.Contains(out, "hint: the role refused the session") {
+		t.Errorf("no hint under the failed profile:\n%s", out)
+	}
+}
+
+func TestErrorsCarryAHint(t *testing.T) {
+	h := newHarness(t)
+	h.factory.profileErr = fmt.Errorf("load AWS profile: %w", awsconfig.SharedConfigProfileNotExistError{Profile: "default"})
+	if code := h.run("-c", h.configPath, "-m", "123456"); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if !strings.Contains(h.err.String(), "\nhint: the base profile is missing") {
+		t.Errorf("stderr misses the hint:\n%s", h.err.String())
 	}
 }
 
@@ -276,5 +308,39 @@ func TestFormatDuration(t *testing.T) {
 		if got := formatDuration(d); got != want {
 			t.Errorf("formatDuration(%s) = %s, want %s", d, got, want)
 		}
+	}
+}
+
+func TestLoginShowsUpdateNoticeOnSuccessOnly(t *testing.T) {
+	h := newHarness(t)
+	h.notice = "aws-auth v9.0.0 is available"
+	if code := h.run("-c", h.configPath, "-m", "123456"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	if !strings.Contains(h.err.String(), "aws-auth v9.0.0 is available\n") || strings.Contains(h.out.String(), "available") {
+		t.Errorf("stdout:\n%s\nstderr:\n%s", h.out.String(), h.err.String())
+	}
+	h.factory.failRole = "arn:aws:iam::111111111111:role/Admin"
+	if code := h.run("-c", h.configPath, "-m", "123456"); code != 1 || strings.Contains(h.err.String(), "available") {
+		t.Errorf("failed login: exit %d, stderr %q", code, h.err.String())
+	}
+}
+
+func TestDefaultDepsAndTerminalDetection(t *testing.T) {
+	d := DefaultDeps("v1.0.0")
+	if d.UpdateNotice == nil || d.HTTPClient == nil || d.NewFactory == nil {
+		t.Fatalf("deps = %+v", d)
+	}
+	file, err := os.CreateTemp(t.TempDir(), "out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	if isTerminal(file) {
+		t.Error("a regular file is not a terminal")
+	}
+	t.Setenv("AWS_AUTH_NO_UPDATE_CHECK", "1")
+	if notice := DefaultDeps("v0.0.1").UpdateNotice(t.Context()); notice != "" {
+		t.Errorf("notice with the check disabled: %q", notice)
 	}
 }

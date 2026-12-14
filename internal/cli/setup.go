@@ -21,7 +21,10 @@ const (
 	defaultRoleName   = "OrganizationAccountAccessRole"
 )
 
-var errAborted = errors.New("aborted, config unchanged")
+var (
+	errAborted    = errors.New("aborted, config unchanged")
+	errYesWithURL = errors.New("--yes cannot be used with a URL: review the downloaded accounts before they are written")
+)
 
 type setupFlags struct {
 	from      string
@@ -42,7 +45,7 @@ func (a *app) setupCommand() *cobra.Command {
 			return a.setup(cmd.Context(), flags)
 		},
 	}
-	cmd.Flags().StringVar(&flags.from, "from", "", "start from this config file (for example a team config shared outside the repository)")
+	cmd.Flags().StringVar(&flags.from, "from", "", "start from this config file or https:// URL (for example a team config shared outside the repository)")
 	cmd.Flags().StringVar(&flags.mfaSerial, "mfa-serial", "", "ARN of your MFA device, skips the detection")
 	cmd.Flags().BoolVarP(&flags.yes, "yes", "y", false, "accept every default without asking")
 	cmd.Flags().BoolVar(&flags.noLogin, "no-login", false, "do not offer to log in once the config is written")
@@ -100,7 +103,10 @@ func (a *app) setup(ctx context.Context, flags setupFlags) error {
 	if err != nil {
 		return err
 	}
-	draft, existing, err := startingDraft(path, flags.from)
+	if flags.yes && isURL(flags.from) {
+		return errYesWithURL
+	}
+	draft, existing, err := a.startingDraft(ctx, path, flags.from)
 	if err != nil {
 		return err
 	}
@@ -143,7 +149,7 @@ func (a *app) setup(ctx context.Context, flags setupFlags) error {
 	if err != nil {
 		return err
 	}
-	written, err := a.writeConfig(path, existing, content, ask)
+	written, err := a.writeConfig(path, existing, content, flags.from != "", ask)
 	if err != nil || !written {
 		return err
 	}
@@ -159,7 +165,7 @@ func (a *app) setup(ctx context.Context, flags setupFlags) error {
 	return a.login(ctx, loginFlags{})
 }
 
-func startingDraft(path, from string) (*config.Config, []byte, error) {
+func (a *app) startingDraft(ctx context.Context, path, from string) (*config.Config, []byte, error) {
 	current, existing, err := config.LoadDraft(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, err
@@ -170,11 +176,7 @@ func startingDraft(path, from string) (*config.Config, []byte, error) {
 		}
 		return current, existing, nil
 	}
-	fromPath, err := config.ExpandHome(from)
-	if err != nil {
-		return nil, nil, err
-	}
-	draft, _, err := config.LoadDraft(fromPath)
+	draft, err := a.sourceDraft(ctx, from)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -183,6 +185,18 @@ func startingDraft(path, from string) (*config.Config, []byte, error) {
 	}
 	draft.Path = path
 	return draft, existing, nil
+}
+
+func (a *app) sourceDraft(ctx context.Context, from string) (*config.Config, error) {
+	if isURL(from) {
+		return a.fetchDraft(ctx, from)
+	}
+	fromPath, err := config.ExpandHome(from)
+	if err != nil {
+		return nil, err
+	}
+	draft, _, err := config.LoadDraft(fromPath)
+	return draft, err
 }
 
 func (a *app) chooseMFASerial(ctx context.Context, client awsclient.Client, current string, flags setupFlags, ask asker) (string, error) {
@@ -309,7 +323,20 @@ func fillDefaults(draft *config.Config) {
 	}
 }
 
-func (a *app) writeConfig(path string, existing, content []byte, ask asker) (bool, error) {
+func (a *app) writeConfig(path string, existing, content []byte, fromSource bool, ask asker) (bool, error) {
+	if existing == nil && fromSource {
+		fmt.Fprintf(a.deps.Out, "Config to write to %s:\n", path)
+		for _, line := range lineDiff(nil, content) {
+			fmt.Fprintln(a.deps.Out, line)
+		}
+		write, err := ask.confirm("Write this config?", true)
+		if err != nil {
+			return false, err
+		}
+		if !write {
+			return false, errAborted
+		}
+	}
 	if existing != nil {
 		if bytes.Equal(existing, content) {
 			fmt.Fprintf(a.deps.Out, "Config unchanged: %s\n", path)
