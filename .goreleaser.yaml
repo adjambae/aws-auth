@@ -1,0 +1,46 @@
+version: 2
+
+project_name: aws-auth
+
+before:
+  hooks:
+    - go mod tidy -diff
+
+builds:
+  - id: aws-auth
+    main: ./cmd/aws-auth
+    binary: aws-auth
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Tag }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: aws-auth
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+changelog:
+  disable: true
+
+release:
+  draft: true
+  replace_existing_draft: true
+  mode: keep-existing
