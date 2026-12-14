@@ -3,12 +3,15 @@ package cli
 import (
 	"bytes"
 	"context"
-	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/smithy-go"
 
 	"github.com/adjambae/aws-auth/internal/awsclient"
 	"github.com/adjambae/aws-auth/internal/config"
@@ -31,7 +34,7 @@ func (c fakeClient) GetSessionToken(_ context.Context, _, code string, d time.Du
 
 func (c fakeClient) AssumeRole(_ context.Context, roleARN, _ string, d time.Duration) (awsclient.Credentials, error) {
 	if roleARN == c.f.failRole {
-		return awsclient.Credentials{}, errors.New("AccessDenied")
+		return awsclient.Credentials{}, &smithy.OperationError{ServiceID: "STS", OperationName: "AssumeRole", Err: &smithy.GenericAPIError{Code: "AccessDenied", Message: "not authorized"}}
 	}
 	return awsclient.Credentials{AccessKeyID: roleARN, SecretAccessKey: "s", SessionToken: "t", Expiration: now.Add(d)}, nil
 }
@@ -163,8 +166,23 @@ func TestLoginReportsFailedProfilesWithExitCode(t *testing.T) {
 	if code := h.run("-c", h.configPath, "-m", "123456"); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
-	if !strings.Contains(h.out.String(), "FAILED  prod  AccessDenied") || !strings.Contains(h.err.String(), "1 of 2 profile(s) failed") {
-		t.Errorf("stdout:\n%s\nstderr:\n%s", h.out.String(), h.err.String())
+	out := h.out.String()
+	if !strings.Contains(out, "FAILED  prod  operation error STS: AssumeRole") || !strings.Contains(h.err.String(), "1 of 2 profile(s) failed") {
+		t.Errorf("stdout:\n%s\nstderr:\n%s", out, h.err.String())
+	}
+	if !strings.Contains(out, "hint: the role refused the session") {
+		t.Errorf("no hint under the failed profile:\n%s", out)
+	}
+}
+
+func TestErrorsCarryAHint(t *testing.T) {
+	h := newHarness(t)
+	h.factory.profileErr = fmt.Errorf("load AWS profile: %w", awsconfig.SharedConfigProfileNotExistError{Profile: "default"})
+	if code := h.run("-c", h.configPath, "-m", "123456"); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if !strings.Contains(h.err.String(), "\nhint: the base profile is missing") {
+		t.Errorf("stderr misses the hint:\n%s", h.err.String())
 	}
 }
 

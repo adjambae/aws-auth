@@ -15,6 +15,7 @@ import (
 
 	"github.com/adjambae/aws-auth/internal/auth"
 	"github.com/adjambae/aws-auth/internal/awsclient"
+	"github.com/adjambae/aws-auth/internal/awserr"
 	"github.com/adjambae/aws-auth/internal/config"
 	"github.com/adjambae/aws-auth/internal/credentials"
 )
@@ -48,6 +49,9 @@ func Execute(ctx context.Context, d Deps, args []string) int {
 	cmd.SetArgs(args)
 	if err := cmd.ExecuteContext(ctx); err != nil {
 		fmt.Fprintf(d.Err, "aws-auth: %v\n", err)
+		if hint := awserr.Hint(err); hint != "" {
+			fmt.Fprintf(d.Err, "hint: %s\n", hint)
+		}
 		return 1
 	}
 	return 0
@@ -201,6 +205,9 @@ func (a *app) printReport(cfg *config.Config, report auth.Report, verbose bool) 
 	for _, account := range report.Accounts {
 		if account.Err != nil {
 			fmt.Fprintf(w, "  FAILED\t%s\t%v\n", account.Profile, account.Err)
+			if hint := awserr.Hint(account.Err); hint != "" {
+				fmt.Fprintf(w, "\t\thint: %s\n", hint)
+			}
 			continue
 		}
 		fmt.Fprintf(w, "  ok\t%s\t%s\n", account.Profile, a.validity(account.Expiration))

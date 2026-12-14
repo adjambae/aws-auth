@@ -99,7 +99,9 @@ aws-auth status                # expiry of every managed profile
 aws-auth version
 ```
 
-The exit code is `1` when any account fails; the other accounts are still written.
+The exit code is `1` when any account fails; the other accounts are still written. Common AWS errors (refused MFA
+code, role trust policy, unknown access key, clock skew, role duration too long, network) are followed by a `hint:`
+line saying what to check.
 
 ### Shell completion
 
