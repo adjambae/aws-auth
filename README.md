@@ -1,5 +1,7 @@
 # aws-auth
 
+[![Latest release](https://img.shields.io/github/v/release/adjambae/aws-auth)](https://github.com/adjambae/aws-auth/releases/latest)
+
 Refreshes temporary AWS credentials with MFA and assumes a role on every configured account.
 
 1. Opens an MFA session (`sts:GetSessionToken`) with the permanent keys of `base_profile`, or reuses the one
@@ -17,8 +19,9 @@ The role session name is `aws-auth-<IAM user name>` unless `session_name` is set
 
 ### Prebuilt binary
 
-Each [release](https://github.com/adjambae/aws-auth/releases) ships a binary for macOS and Linux (`amd64`, `arm64`),
-with no other dependency. Pick your platform and version:
+Download the archive for your platform from the **[latest release](https://github.com/adjambae/aws-auth/releases/latest)**:
+`darwin_arm64` (Apple Silicon Mac), `darwin_amd64` (Intel Mac), `linux_amd64` or `linux_arm64`. It contains a single
+binary with no other dependency. From a terminal, with the checksum verified (set `VERSION` to the latest release):
 
 ```sh
 VERSION=1.0.1
