@@ -73,8 +73,9 @@ aws-auth setup --from team-accounts.yaml --yes    # accept every default, no pro
 aws-auth setup --from https://intranet.example.com/aws/team-accounts.yaml
 ```
 
-`--from` also takes an `https://` URL (1 MiB at most, HTTPS only, redirects included). A downloaded config cannot set
-`credentials_file`, so a shared file can never redirect where your credentials are written.
+`--from` also takes an `https://` URL (1 MiB at most, HTTPS only, redirects included). A downloaded config is always
+shown in full and confirmed before it is written, so `--yes` is refused with a URL; it cannot set `credentials_file`.
+Whatever the source, `aws-auth` never overwrites a profile that holds permanent keys (no `aws_session_token`).
 
 The config lives in `~/.config/aws-auth/config.yaml` (or `$XDG_CONFIG_HOME/aws-auth/config.yaml`, `$AWS_AUTH_CONFIG`, `--config`):
 

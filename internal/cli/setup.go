@@ -21,7 +21,10 @@ const (
 	defaultRoleName   = "OrganizationAccountAccessRole"
 )
 
-var errAborted = errors.New("aborted, config unchanged")
+var (
+	errAborted    = errors.New("aborted, config unchanged")
+	errYesWithURL = errors.New("--yes cannot be used with a URL: review the downloaded accounts before they are written")
+)
 
 type setupFlags struct {
 	from      string
@@ -100,6 +103,9 @@ func (a *app) setup(ctx context.Context, flags setupFlags) error {
 	if err != nil {
 		return err
 	}
+	if flags.yes && isURL(flags.from) {
+		return errYesWithURL
+	}
 	draft, existing, err := a.startingDraft(ctx, path, flags.from)
 	if err != nil {
 		return err
@@ -143,7 +149,7 @@ func (a *app) setup(ctx context.Context, flags setupFlags) error {
 	if err != nil {
 		return err
 	}
-	written, err := a.writeConfig(path, existing, content, ask)
+	written, err := a.writeConfig(path, existing, content, flags.from != "", ask)
 	if err != nil || !written {
 		return err
 	}
@@ -317,7 +323,20 @@ func fillDefaults(draft *config.Config) {
 	}
 }
 
-func (a *app) writeConfig(path string, existing, content []byte, ask asker) (bool, error) {
+func (a *app) writeConfig(path string, existing, content []byte, fromSource bool, ask asker) (bool, error) {
+	if existing == nil && fromSource {
+		fmt.Fprintf(a.deps.Out, "Config to write to %s:\n", path)
+		for _, line := range lineDiff(nil, content) {
+			fmt.Fprintln(a.deps.Out, line)
+		}
+		write, err := ask.confirm("Write this config?", true)
+		if err != nil {
+			return false, err
+		}
+		if !write {
+			return false, errAborted
+		}
+	}
 	if existing != nil {
 		if bytes.Equal(existing, content) {
 			fmt.Fprintf(a.deps.Out, "Config unchanged: %s\n", path)
