@@ -86,6 +86,7 @@ type harness struct {
 	out, err    bytes.Buffer
 	in          string
 	httpClient  *http.Client
+	notice      string
 }
 
 func newHarness(t *testing.T) *harness {
@@ -112,6 +113,9 @@ func (h *harness) run(args ...string) int {
 		Now:        func() time.Time { return now },
 		NewFactory: func(*config.Config) awsclient.Factory { return h.factory },
 		HTTPClient: h.httpClient,
+		UpdateNotice: func(context.Context) string {
+			return h.notice
+		},
 	}
 	return Execute(context.Background(), deps, args)
 }
@@ -304,5 +308,39 @@ func TestFormatDuration(t *testing.T) {
 		if got := formatDuration(d); got != want {
 			t.Errorf("formatDuration(%s) = %s, want %s", d, got, want)
 		}
+	}
+}
+
+func TestLoginShowsUpdateNoticeOnSuccessOnly(t *testing.T) {
+	h := newHarness(t)
+	h.notice = "aws-auth v9.0.0 is available"
+	if code := h.run("-c", h.configPath, "-m", "123456"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	if !strings.Contains(h.err.String(), "aws-auth v9.0.0 is available\n") || strings.Contains(h.out.String(), "available") {
+		t.Errorf("stdout:\n%s\nstderr:\n%s", h.out.String(), h.err.String())
+	}
+	h.factory.failRole = "arn:aws:iam::111111111111:role/Admin"
+	if code := h.run("-c", h.configPath, "-m", "123456"); code != 1 || strings.Contains(h.err.String(), "available") {
+		t.Errorf("failed login: exit %d, stderr %q", code, h.err.String())
+	}
+}
+
+func TestDefaultDepsAndTerminalDetection(t *testing.T) {
+	d := DefaultDeps("v1.0.0")
+	if d.UpdateNotice == nil || d.HTTPClient == nil || d.NewFactory == nil {
+		t.Fatalf("deps = %+v", d)
+	}
+	file, err := os.CreateTemp(t.TempDir(), "out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	if isTerminal(file) {
+		t.Error("a regular file is not a terminal")
+	}
+	t.Setenv("AWS_AUTH_NO_UPDATE_CHECK", "1")
+	if notice := DefaultDeps("v0.0.1").UpdateNotice(t.Context()); notice != "" {
+		t.Errorf("notice with the check disabled: %q", notice)
 	}
 }

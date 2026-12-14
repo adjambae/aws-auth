@@ -135,6 +135,13 @@ with a hint under each problem: config, credentials file and its permissions, ba
 `sts:GetCallerIdentity`), system clock compared with AWS, MFA device (`iam:ListMFADevices`) and MFA session. The exit
 code is `1` when a check is broken.
 
+### New version notice
+
+After a successful login in a terminal, `aws-auth` checks at most once a day whether a newer release exists (one
+request to the public GitHub API, 2 s timeout, cached in `~/.cache/aws-auth/latest-version.json` or
+`$XDG_CACHE_HOME/aws-auth/`) and prints one line on stderr when there is one. Nothing is sent besides the request
+itself, and nothing is installed. Set `AWS_AUTH_NO_UPDATE_CHECK=1` to turn it off; development builds never check.
+
 ### Shell completion
 
 Commands and flags complete with Tab once the completion script is loaded. Homebrew sets it up for you; otherwise
