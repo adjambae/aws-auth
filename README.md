@@ -94,6 +94,19 @@ aws-auth version
 
 The exit code is `1` when any account fails; the other accounts are still written.
 
+### Shell completion
+
+Commands and flags complete with Tab once the completion script is loaded. Add the line for your shell to its
+startup file, then open a new terminal:
+
+```sh
+source <(aws-auth completion zsh)          # ~/.zshrc (needs compinit, enabled by Oh My Zsh and most setups)
+source <(aws-auth completion bash)         # ~/.bashrc (needs the bash-completion package)
+aws-auth completion fish | source          # ~/.config/fish/config.fish
+```
+
+`aws-auth completion <shell> --help` shows how to install the script as a file instead.
+
 ## Development
 
 ```sh
