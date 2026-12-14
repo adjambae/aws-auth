@@ -3,7 +3,7 @@ PREFIX  ?= /usr/local
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build test cover lint fmt verify install clean
+.PHONY: build test cover lint fmt verify install snapshot clean
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(BINARY) ./cmd/aws-auth
@@ -27,6 +27,9 @@ verify: lint cover build
 install: build
 	install -d $(PREFIX)/bin
 	install -m 0755 bin/$(BINARY) $(PREFIX)/bin/$(BINARY)
+
+snapshot:
+	goreleaser release --snapshot --clean
 
 clean:
 	rm -f bin/$(BINARY) coverage.out

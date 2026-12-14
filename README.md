@@ -15,11 +15,34 @@ The role session name is `aws-auth-<IAM user name>` unless `session_name` is set
 
 ## Install
 
+### Prebuilt binary
+
+Each [release](https://github.com/adjambae/aws-auth/releases) ships a binary for macOS and Linux (`amd64`, `arm64`),
+with no other dependency. Pick your platform and version:
+
+```sh
+VERSION=1.0.1
+OS=darwin      # or linux
+ARCH=arm64     # or amd64
+FILE=aws-auth_${VERSION}_${OS}_${ARCH}.tar.gz
+curl -fsSLO https://github.com/adjambae/aws-auth/releases/download/v${VERSION}/${FILE}
+curl -fsSLO https://github.com/adjambae/aws-auth/releases/download/v${VERSION}/checksums.txt
+grep " ${FILE}$" checksums.txt | shasum -a 256 -c -
+tar -xzf "${FILE}" aws-auth
+sudo install -m 0755 aws-auth /usr/local/bin/aws-auth
+aws-auth version
+```
+
+The macOS binaries are not signed by Apple. Downloaded with `curl` they run as is; downloaded with a browser, macOS
+blocks them until you remove the quarantine flag: `xattr -d com.apple.quarantine aws-auth`.
+
+### With Go
+
 ```sh
 go install github.com/adjambae/aws-auth/cmd/aws-auth@latest
 ```
 
-Or from a clone: `make install` (copies to `/usr/local/bin`, `PREFIX=$HOME` for `~/bin`).
+Requires Go 1.26 or later. Or from a clone: `make install` (copies to `/usr/local/bin`, `PREFIX=$HOME` for `~/bin`).
 
 ## Setup
 
@@ -73,5 +96,9 @@ The exit code is `1` when any account fails; the other accounts are still writte
 ```sh
 make verify    # gofmt, go vet, golangci-lint, tests with -race and coverage, build
 ```
+
+Releases are built by [GoReleaser](https://goreleaser.com) in GitHub Actions: pushing a `v*` tag runs the checks,
+builds the archives and attaches them, with `checksums.txt`, to a draft release to review and publish.
+`make snapshot` builds the same archives locally in `dist/` without publishing anything.
 
 STS is behind the `stsclient.Client` interface; tests use fakes and never call AWS.
