@@ -47,17 +47,24 @@ func (c fakeClient) CallerARN(context.Context) (string, error) {
 	return "arn:aws:iam::123456789012:user/jane", nil
 }
 
+func (c fakeClient) Identity(ctx context.Context) (awsclient.Identity, error) {
+	arn, err := c.CallerARN(ctx)
+	return awsclient.Identity{ARN: arn, ClockSkew: c.f.skew, SkewKnown: !c.f.skewUnknown}, err
+}
+
 func (c fakeClient) MFADevices(context.Context) ([]string, error) {
 	return c.f.devices, c.f.devicesErr
 }
 
 type fakeFactory struct {
-	failRole   string
-	codes      []string
-	devices    []string
-	devicesErr error
-	callerErr  error
-	profileErr error
+	failRole    string
+	codes       []string
+	devices     []string
+	devicesErr  error
+	callerErr   error
+	profileErr  error
+	skew        time.Duration
+	skewUnknown bool
 }
 
 func (f *fakeFactory) FromProfile(context.Context, string) (awsclient.Client, error) {

@@ -7,11 +7,13 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	awscredentials "github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/aws-sdk-go-v2/service/sts/types"
+	"github.com/aws/smithy-go/middleware"
 )
 
 var ErrIncompleteResponse = errors.New("STS returned no credentials")
@@ -23,10 +25,17 @@ type Credentials struct {
 	Expiration      time.Time
 }
 
+type Identity struct {
+	ARN       string
+	ClockSkew time.Duration
+	SkewKnown bool
+}
+
 type Client interface {
 	GetSessionToken(ctx context.Context, serial, code string, duration time.Duration) (Credentials, error)
 	AssumeRole(ctx context.Context, roleARN, sessionName string, duration time.Duration) (Credentials, error)
 	CallerARN(ctx context.Context) (string, error)
+	Identity(ctx context.Context) (Identity, error)
 	MFADevices(ctx context.Context) ([]string, error)
 }
 
@@ -79,14 +88,32 @@ func (c *client) AssumeRole(ctx context.Context, roleARN, sessionName string, du
 }
 
 func (c *client) CallerARN(ctx context.Context) (string, error) {
+	identity, err := c.Identity(ctx)
+	return identity.ARN, err
+}
+
+func (c *client) Identity(ctx context.Context) (Identity, error) {
 	out, err := c.api.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {
-		return "", fmt.Errorf("get caller identity: %w", err)
+		return Identity{}, fmt.Errorf("get caller identity: %w", err)
 	}
 	if out.Arn == nil {
-		return "", errors.New("get caller identity: empty ARN")
+		return Identity{}, errors.New("get caller identity: empty ARN")
 	}
-	return *out.Arn, nil
+	skew, known := clockSkew(out.ResultMetadata)
+	return Identity{ARN: *out.Arn, ClockSkew: skew, SkewKnown: known}, nil
+}
+
+func clockSkew(metadata middleware.Metadata) (time.Duration, bool) {
+	serverTime, ok := awsmiddleware.GetServerTime(metadata)
+	if !ok {
+		return 0, false
+	}
+	responseAt, ok := awsmiddleware.GetResponseAt(metadata)
+	if !ok {
+		return 0, false
+	}
+	return serverTime.Sub(responseAt), true
 }
 
 func (c *client) MFADevices(ctx context.Context) ([]string, error) {

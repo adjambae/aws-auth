@@ -3,12 +3,15 @@ package awsclient
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -173,5 +176,40 @@ func TestMFADevicesError(t *testing.T) {
 	boom := errors.New("AccessDenied")
 	if _, err := New(nil, &fakeIAM{err: boom}).MFADevices(context.Background()); !errors.Is(err, boom) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestIdentityMeasuresClockSkewFromTheServerDate(t *testing.T) {
+	serverNow := time.Now().Add(-10 * time.Minute).UTC()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/xml")
+		w.Header().Set("Date", serverNow.Format(http.TimeFormat))
+		_, _ = w.Write([]byte(`<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult>` +
+			`<Arn>arn:aws:iam::123456789012:user/jane</Arn><UserId>AIDA</UserId><Account>123456789012</Account>` +
+			`</GetCallerIdentityResult><ResponseMetadata><RequestId>1</RequestId></ResponseMetadata></GetCallerIdentityResponse>`))
+	}))
+	defer server.Close()
+	cfg := aws.Config{
+		Region:       "us-east-1",
+		Credentials:  credentials.NewStaticCredentialsProvider("AKIA", "secret", ""),
+		BaseEndpoint: aws.String(server.URL),
+	}
+	identity, err := New(sts.NewFromConfig(cfg), nil).Identity(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if identity.ARN != "arn:aws:iam::123456789012:user/jane" || !identity.SkewKnown {
+		t.Fatalf("identity = %+v", identity)
+	}
+	if identity.ClockSkew > -9*time.Minute || identity.ClockSkew < -11*time.Minute {
+		t.Errorf("skew = %v, want about -10m", identity.ClockSkew)
+	}
+}
+
+func TestIdentityWithoutResponseMetadata(t *testing.T) {
+	api := &fakeAPI{callerARN: aws.String("arn:aws:iam::123456789012:user/jane")}
+	identity, err := New(api, nil).Identity(context.Background())
+	if err != nil || identity.SkewKnown || identity.ARN == "" {
+		t.Fatalf("identity = %+v, err = %v", identity, err)
 	}
 }

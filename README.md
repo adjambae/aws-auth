@@ -100,12 +100,20 @@ aws-auth -m 123456             # code on the command line, always opens a new MF
 aws-auth -f                    # force a new MFA session
 aws-auth -p production         # refresh some accounts only
 aws-auth status                # expiry of every managed profile
+aws-auth doctor                # check config, base profile, MFA device and clock
 aws-auth version
 ```
 
 The exit code is `1` when any account fails; the other accounts are still written. Common AWS errors (refused MFA
 code, role trust policy, unknown access key, clock skew, role duration too long, network) are followed by a `hint:`
 line saying what to check.
+
+### Troubleshooting
+
+`aws-auth doctor` runs every check at once and prints one line per check (`✓` fine, `!` worth a look, `✗` broken),
+with a hint under each problem: config, credentials file and its permissions, base profile keys (with a live
+`sts:GetCallerIdentity`), system clock compared with AWS, MFA device (`iam:ListMFADevices`) and MFA session. The exit
+code is `1` when a check is broken.
 
 ### Shell completion
 

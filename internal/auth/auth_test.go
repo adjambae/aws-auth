@@ -48,6 +48,11 @@ func (c *fakeClient) MFADevices(context.Context) ([]string, error) {
 	return nil, nil
 }
 
+func (c *fakeClient) Identity(ctx context.Context) (awsclient.Identity, error) {
+	arn, err := c.CallerARN(ctx)
+	return awsclient.Identity{ARN: arn}, err
+}
+
 func (c *fakeClient) CallerARN(context.Context) (string, error) {
 	if c.factory.callerErr != nil {
 		return "", c.factory.callerErr
