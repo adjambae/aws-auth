@@ -577,3 +577,48 @@ func TestCredentialsErrors(t *testing.T) {
 		})
 	}
 }
+
+func storePermanentKeys(t *testing.T, cfg *config.Config, profile string) {
+	t.Helper()
+	content := "[" + profile + "]\naws_access_key_id = AKIA\naws_secret_access_key = secret\n"
+	if err := os.WriteFile(cfg.CredentialsFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPermanentKeysAreNeverOverwritten(t *testing.T) {
+	for _, profile := range []string{"mfa", "prod"} {
+		t.Run("login over "+profile, func(t *testing.T) {
+			cfg := testConfig(t)
+			storePermanentKeys(t, cfg, profile)
+			factory := &fakeFactory{}
+			service, prompts := newService(cfg, factory, "123456")
+			_, err := service.Login(context.Background(), Options{})
+			if !errors.Is(err, ErrPermanentKeys) || !strings.Contains(err.Error(), `"`+profile+`"`) {
+				t.Fatalf("err = %v", err)
+			}
+			if *prompts != 0 || len(factory.sessionCalls) != 0 {
+				t.Error("asked for an MFA code before refusing")
+			}
+			if entry := loadEntry(t, cfg, profile); entry.AccessKeyID != "AKIA" || entry.SessionToken != "" {
+				t.Errorf("permanent keys changed: %+v", entry)
+			}
+		})
+	}
+	t.Run("credential process", func(t *testing.T) {
+		cfg := testConfig(t)
+		storePermanentKeys(t, cfg, "prod")
+		service, _ := newService(cfg, &fakeFactory{}, "")
+		if _, err := service.Credentials(context.Background(), "prod"); !errors.Is(err, ErrPermanentKeys) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("profiles outside the selection are not checked", func(t *testing.T) {
+		cfg := testConfig(t)
+		storePermanentKeys(t, cfg, "prod")
+		service, _ := newService(cfg, &fakeFactory{}, "123456")
+		if _, err := service.Login(context.Background(), Options{Profiles: []string{"test"}}); err != nil {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}

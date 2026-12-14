@@ -26,6 +26,7 @@ var (
 
 	ErrInvalidMFACode    = errors.New("the MFA code must be 6 digits")
 	ErrMFASessionExpired = errors.New("the MFA session has expired: run aws-auth in a terminal to enter a new MFA code")
+	ErrPermanentKeys     = errors.New("holds permanent keys (no aws_session_token), refusing to overwrite it: pick another profile name in the config")
 )
 
 type Prompter func(ctx context.Context) (string, error)
@@ -80,6 +81,13 @@ func (s *Service) Login(ctx context.Context, opts Options) (Report, error) {
 	defer unlock()
 	file, err := credentials.Load(s.Config.CredentialsFile)
 	if err != nil {
+		return Report{}, err
+	}
+	targets := []string{s.Config.MFAProfile}
+	for _, account := range accounts {
+		targets = append(targets, account.Profile)
+	}
+	if err := guardPermanentKeys(file, targets...); err != nil {
 		return Report{}, err
 	}
 	report := Report{MFAProfile: s.Config.MFAProfile, Credentials: file.Path()}
@@ -142,6 +150,9 @@ func (s *Service) Credentials(ctx context.Context, profile string) (awsclient.Cr
 	if err != nil {
 		return awsclient.Credentials{}, err
 	}
+	if err := guardPermanentKeys(file, profile); err != nil {
+		return awsclient.Credentials{}, err
+	}
 	if entry, ok := file.Get(profile); ok && entry.ValidAt(s.Now().Add(MinRemainingTime)) {
 		return fromEntry(entry), nil
 	}
@@ -163,6 +174,15 @@ func (s *Service) Credentials(ctx context.Context, profile string) (awsclient.Cr
 		return awsclient.Credentials{}, err
 	}
 	return creds, nil
+}
+
+func guardPermanentKeys(file *credentials.File, profiles ...string) error {
+	for _, profile := range profiles {
+		if entry, ok := file.Get(profile); ok && entry.AccessKeyID != "" && entry.SessionToken == "" {
+			return fmt.Errorf("profile %q in %s %w", profile, file.Path(), ErrPermanentKeys)
+		}
+	}
+	return nil
 }
 
 func (s *Service) storedSession(file *credentials.File) (awsclient.Credentials, bool) {
